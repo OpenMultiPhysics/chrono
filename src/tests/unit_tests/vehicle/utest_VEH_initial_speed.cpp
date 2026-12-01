@@ -18,6 +18,10 @@
 // - with zero driver inputs on flat terrain, the vehicle momentum does not jump in the first step and the speed loss
 //   over 0.5 s is only due to rolling resistance and engine drag
 // - JSON-specified vehicles accept initial wheel angular velocities
+// - a trailer starts with the velocity of the towing vehicle, its wheels rolling without slip
+// - the nodes of deformable (ANCF, Reissner) tires start with the rigid-body velocity field of their wheel
+// - a tracked vehicle starts with its track in a steady motion without slip (lower run at rest, sprocket and road
+//   wheels spinning, driveline and powertrain shafts at consistent speeds)
 //
 // =============================================================================
 
@@ -32,8 +36,14 @@
 #include "chrono_vehicle/terrain/RigidTerrain.h"
 #include "chrono_vehicle/utils/ChVehicleUtilsJSON.h"
 #include "chrono_vehicle/wheeled_vehicle/vehicle/WheeledVehicle.h"
+#include "chrono_vehicle/wheeled_vehicle/tire/ChFEATire.h"
+#include "chrono/fea/ChNodeFEAxyzD.h"
+#include "chrono/fea/ChNodeFEAxyzrot.h"
+#include "chrono/solver/ChIterativeSolverVI.h"
 
 #include "chrono_models/vehicle/hmmwv/HMMWV.h"
+#include "chrono_models/vehicle/kraz/Kraz.h"
+#include "chrono_models/vehicle/m113/M113.h"
 #include "chrono_models/vehicle/man/MAN_5t.h"
 #include "chrono_models/vehicle/sedan/Sedan.h"
 
@@ -246,4 +256,169 @@ TEST(ChVehicleInitialSpeed, AtRest) {
     EXPECT_EQ(vehicle.GetPowertrainAssembly()->GetEngine()->GetMotorSpeed(), 0);
     for (auto& body : vehicle.GetSystem()->GetBodies())
         EXPECT_EQ(body->GetPosDt().Length(), 0) << body->GetName();
+}
+
+// -----------------------------------------------------------------------------
+
+TEST(ChVehicleInitialSpeed, Trailer) {
+    // The trailer chassis, its axle bodies and wheels start with the velocity of the towing vehicle (before, they were
+    // at rest and the tractor lost about 6 m/s in the first step); the trailer wheels roll without slip (w = v0 / R).
+    kraz::Kraz kraz;
+    kraz.SetInitPosition(ChCoordsys<>(ChVector3d(0, 0, 0.6), QUNIT));
+    kraz.SetInitFwdVel(v0);
+    kraz.Initialize();
+    auto& tractor = kraz.GetTractor();
+    auto& trailer = kraz.GetTrailer();
+
+    // All tractor and trailer bodies translate with v0 (the trailer parts carry the tag of the towing vehicle)
+    CheckBodyVelocities(tractor);
+    EXPECT_NEAR(trailer.GetChassis()->GetBody()->GetPosDt().x(), v0, 1e-12);
+
+    for (auto& axle : trailer.GetAxles()) {
+        for (auto& wheel : axle->GetWheels()) {
+            double omega = v0 / wheel->GetTire()->GetRadius();
+            EXPECT_NEAR(wheel->GetSpindle()->GetPosDt().x(), v0, 1e-12);
+            EXPECT_NEAR(wheel->GetSpindle()->GetAngVelLocal().y(), omega, 1e-12 * omega);
+            EXPECT_NEAR(axle->m_suspension->GetAxleSpeed(wheel->GetSide()), -omega, 1e-12 * omega);
+        }
+    }
+}
+
+// Check that all nodes of the deformable tires move with the rigid-body velocity field of their wheel: position rates
+// v + w x r, ANCF gradient rates w x D, angular velocities of nodes with rotational coordinates w.
+static void TestDeformableTire(TireModelType tire_type) {
+    const double radius = 0.4673;  // HMMWV_ANCFTire, HMMWV_ReissnerTire
+    double omega = v0 / radius;
+    hmmwv::HMMWV_Full hmmwv;
+    hmmwv.SetContactMethod(ChContactMethod::SMC);
+    hmmwv.SetTireType(tire_type);
+    hmmwv.SetInitPosition(ChCoordsys<>(ChVector3d(0, 0, 1.0), QUNIT));
+    hmmwv.SetInitFwdVel(v0);
+    hmmwv.SetInitWheelAngVel({omega, omega, omega, omega});
+    hmmwv.Initialize();
+
+    int num_nodes = 0;
+    for (auto& axle : hmmwv.GetVehicle().GetAxles()) {
+        for (auto& wheel : axle->GetWheels()) {
+            auto tire = std::dynamic_pointer_cast<ChFEATire>(wheel->GetTire());
+            ASSERT_TRUE(tire);
+            auto spindle = wheel->GetSpindle();
+            ChVector3d w = spindle->GetAngVelParent();
+            EXPECT_NEAR(w.y(), omega, 1e-12 * omega);
+            for (auto& node : tire->GetMesh()->GetNodes()) {
+                num_nodes++;
+                if (auto xyz = std::dynamic_pointer_cast<fea::ChNodeFEAxyz>(node)) {
+                    ChVector3d vel = spindle->PointSpeedLocalToParent(spindle->TransformPointParentToLocal(xyz->GetPos()));
+                    EXPECT_NEAR((xyz->GetPosDt() - vel).Length(), 0, 1e-10);
+                    if (auto xyzD = std::dynamic_pointer_cast<fea::ChNodeFEAxyzD>(node)) {
+                        // Before, the gradient rates were zero (error |w x D| = w = 21.4 1/s)
+                        EXPECT_NEAR((xyzD->GetSlope1Dt() - Vcross(w, xyzD->GetSlope1())).Length(), 0, 1e-10);
+                    }
+                } else if (auto xyzrot = std::dynamic_pointer_cast<fea::ChNodeFEAxyzrot>(node)) {
+                    ChVector3d vel = spindle->PointSpeedLocalToParent(spindle->TransformPointParentToLocal(xyzrot->GetPos()));
+                    EXPECT_NEAR((xyzrot->GetPosDt() - vel).Length(), 0, 1e-10);
+                    // Before, the node angular velocities were zero
+                    EXPECT_NEAR((xyzrot->GetAngVelParent() - w).Length(), 0, 1e-10);
+                }
+            }
+        }
+    }
+    EXPECT_GT(num_nodes, 0);
+}
+
+TEST(ChVehicleInitialSpeed, ANCF_tire) {
+    TestDeformableTire(TireModelType::ANCF);
+}
+
+TEST(ChVehicleInitialSpeed, Reissner_tire) {
+    TestDeformableTire(TireModelType::REISSNER);
+}
+
+// M113 with single-pin track shoes, braked differential steering driveline (conical gear ratio 0.5) and shafts power
+// train, initialized at u = 5 m/s.
+TEST(ChVehicleInitialSpeed, M113) {
+    const double u = 5.0;
+    m113::M113 m113;
+    m113.SetContactMethod(ChContactMethod::NSC);
+    m113.SetTrackShoeType(TrackShoeType::SINGLE_PIN);
+    m113.SetDrivelineType(DrivelineTypeTV::BDS);
+    m113.SetEngineType(EngineModelType::SHAFTS);
+    m113.SetTransmissionType(TransmissionModelType::AUTOMATIC_SHAFTS);
+    m113.SetInitPosition(ChCoordsys<>(ChVector3d(0, 0, 0.8), QUNIT));
+    m113.SetInitFwdVel(u);
+    m113.Initialize();
+    auto& vehicle = m113.GetVehicle();
+    auto sys = vehicle.GetSystem();
+    sys->SetSolverType(ChSolver::Type::BARZILAIBORWEIN);
+    std::static_pointer_cast<ChIterativeSolverVI>(sys->GetSolver())->SetMaxIterations(150);
+
+    auto chassis = vehicle.GetChassisBody();
+    double sprocket_speed = 0;
+    for (auto side : {LEFT, RIGHT}) {
+        auto track = vehicle.GetTrackAssembly(side);
+        size_t n = track->GetNumTrackShoes();
+        double pitch = track->GetTrackShoe(0)->GetPitch();
+        int num_lower = 0;
+        int num_upper = 0;
+        for (size_t i = 0; i < n; i++) {
+            auto shoe = track->GetTrackShoe(i)->GetShoeBody();
+            auto prev = track->GetTrackShoe((i + n - 1) % n)->GetShoeBody();
+            auto next = track->GetTrackShoe((i + 1) % n)->GetShoeBody();
+            // shoes within a straight run (same orientation as both neighbors)
+            ChQuaternion<> q1 = shoe->GetRot().GetConjugate() * prev->GetRot();
+            ChQuaternion<> q2 = shoe->GetRot().GetConjugate() * next->GetRot();
+            if (std::abs(std::abs(q1.e0()) - 1) > 1e-12 || std::abs(std::abs(q2.e0()) - 1) > 1e-12)
+                continue;
+            ChVector3d v_rel = shoe->GetPosDt() - chassis->GetPosDt();
+            EXPECT_NEAR(shoe->GetAngVelParent().Length(), 0, 1e-12);
+            EXPECT_NEAR(v_rel.Length(), u, 1e-9);
+            if (std::abs(shoe->GetRot().GetAxisZ().z() - 1) < 1e-12) {
+                // lower run (shoe parallel to the chassis): at rest relative to the ground
+                EXPECT_NEAR(shoe->GetPosDt().Length(), 0, 1e-9);
+                num_lower++;
+            } else if (shoe->GetRot().GetAxisZ().z() < -0.99) {
+                // upper run (upside down): moves forward with about twice the chassis speed
+                EXPECT_GT(shoe->GetPosDt().x(), 1.99 * u);
+                num_upper++;
+            }
+        }
+        EXPECT_GT(num_lower, 10);
+        EXPECT_GT(num_upper, 10);
+
+        // Sprocket: rotates with the shoes wrapped around it. With the shoe pins on the circle of the assembly radius R,
+        // each shoe turns by 2 asin(p / 2R) per pitch p.
+        auto sprocket = track->GetSprocket();
+        double R = sprocket->GetAssemblyRadius();
+        double w_sprocket = (2 / pitch) * std::asin(pitch / (2 * R)) * u;
+        EXPECT_NEAR(sprocket->GetGearBody()->GetAngVelLocal().y(), w_sprocket, 1e-9 * w_sprocket);
+        EXPECT_NEAR(sprocket->GetAxle()->GetPosDt(), -w_sprocket, 1e-9 * w_sprocket);
+        sprocket_speed = w_sprocket;
+
+        // Road wheels: roll on the lower run
+        for (size_t i = 0; i < track->GetNumTrackSuspensions(); i++) {
+            auto susp = track->GetTrackSuspension(i);
+            double w_wheel = u / susp->GetWheelRadius();
+            EXPECT_NEAR(susp->GetWheelBody()->GetPosDt().x(), u, 1e-12);
+            EXPECT_NEAR(susp->GetWheelBody()->GetAngVelLocal().y(), w_wheel, 1e-12 * w_wheel);
+            EXPECT_NEAR(susp->GetCarrierBody()->GetPosDt().x(), u, 1e-12);
+        }
+        EXPECT_NEAR(track->GetIdler()->GetCarrierBody()->GetPosDt().x(), u, 1e-12);
+        EXPECT_GT(track->GetIdler()->GetWheelBody()->GetAngVelLocal().y(), 0);
+    }
+
+    // Driveline and powertrain: driveshaft = (-axle speed) / (-conical ratio), engine = transmission motorshaft
+    double driveshaft = sprocket_speed / 0.5;
+    EXPECT_NEAR(vehicle.GetDriveline()->GetOutputDriveshaftSpeed(), driveshaft, 1e-9 * driveshaft);
+    auto powertrain = vehicle.GetPowertrainAssembly();
+    double motorshaft = powertrain->GetTransmission()->GetOutputMotorshaftSpeed();
+    EXPECT_GT(motorshaft, driveshaft);
+    EXPECT_NEAR(powertrain->GetEngine()->GetMotorSpeed(), motorshaft, 1e-9 * motorshaft);
+
+    // First step (no terrain): the chassis keeps its speed. Before, the track at rest took about 0.6 m/s from it in
+    // the first step (1/3 of the momentum is in the track).
+    DriverInputs inputs = {0, 0, 0, 0};
+    double step_tv = 5e-4;
+    m113.Synchronize(0, inputs);
+    m113.Advance(step_tv);
+    EXPECT_NEAR(chassis->GetPosDt().x(), u, 0.05);
 }

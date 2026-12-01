@@ -235,6 +235,9 @@ class CH_VEHICLE_API ChTrackedVehicle : public ChVehicle {
     /// This function is called at the end of each vehicle state advance.
     virtual void UpdateInertiaProperties() override final;
 
+    /// Return the current speed of the driveline input shaft (0 if there is no initialized driveline).
+    virtual double GetDriveshaftSpeed() const override;
+
     /// Initialize output for the tracked vehicle subsystems.
     virtual void InitializeOutput() override;
 
