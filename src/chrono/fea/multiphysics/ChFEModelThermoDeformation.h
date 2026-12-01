@@ -334,7 +334,8 @@ public:
                     // Compute the scalar entry for the 8x8 scalar mass matrix (offset because of thermal coords in upper block)
                     double scalar_entry = scalar_factor * N(i) * N(j);
                     int row_start = n_ele_coords_thermal + i * 3;
-                    int col_start = n_ele_coords_thermal + j * 3;
+                    // with lumped mass, the row sums of the consistent mass matrix go to the diagonal
+                    int col_start = n_ele_coords_thermal + (lumped_mass ? i : j) * 3;
                     H(row_start, col_start) += scalar_entry; // xx
                     H(row_start + 1, col_start + 1) += scalar_entry; // yy  
                     H(row_start + 2, col_start + 2) += scalar_entry; // zz
@@ -461,6 +462,18 @@ public:
     /// Tell if this mesh will add automatically a gravity load to all contained elements.
     bool GetAutomaticGravity() { return automatic_gravity_load; }
 
+    /// Enable a lumped (diagonal) mass matrix for the displacement field instead of the consistent one (default:
+    /// consistent). The mass of a node is the row sum of the consistent mass matrix, i.e. the integral of rho*N_i
+    /// over the element, so the total mass, the center of mass and the nodal gravity loads are the same as with the
+    /// consistent matrix, while the rotational inertia is somewhat larger (the difference vanishes with mesh
+    /// refinement). The lumped matrix has a lower highest frequency, as needed e.g. by explicit penalty contacts.
+    /// The row sums are positive for elements with non-negative shape functions, such as the linear
+    /// ChFieldElementTetrahedron4 and ChFieldElementHexahedron8, not for higher-order elements.
+    /// The heat capacity matrix of the temperature field stays consistent.
+    void SetLumpedMass(bool lumped) { lumped_mass = lumped; }
+
+    /// Tell if this model uses a lumped (diagonal) mass matrix for the displacement field.
+    bool UsingLumpedMass() const { return lumped_mass; }
 
     //
     // EXTRACTORS for drawing stuff in postprocessors/visualization:
@@ -564,7 +577,7 @@ private:
     bool automatic_gravity_load;
     int num_points_gravity;
     ChVector3d gravity_G_acceleration;
-
+    bool lumped_mass = false;
 };
 
 

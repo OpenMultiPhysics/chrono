@@ -36,7 +36,9 @@ class ChNodeFEAfieldXYZ;
 class ChApi ChFieldElementTetrahedron4 : public ChFieldElementVolume {
 public:
     ChFieldElementTetrahedron4() {
-        this->quadrature_order = 1; 
+        // Order 2 (4 points): the gradients are constant, but the mass and capacity matrices integrate N_i*N_j,
+        // which is quadratic. With a single point they would be rank one (only the mean value has inertia).
+        this->quadrature_order = 2;
     }
     virtual ~ChFieldElementTetrahedron4() {}
 
