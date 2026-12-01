@@ -238,13 +238,12 @@ ChVector3d ChContactContainerSMC::GetContactableTorque(ChContactable* contactabl
 void ChContactContainerSMC::ReportAllContacts(std::shared_ptr<ReportContactCallback> callback) {
     auto iter = contacts.begin();
     while (iter != contacts.end()) {
-        bool proceed =
-            callback->OnReportContact((*iter)->GetContactP1(), (*iter)->GetContactP2(),                       //
-                                      (*iter)->GetContactPlane(),                                             //
-                                      (*iter)->GetContactDistance(), (*iter)->GetEffectiveCurvatureRadius(),  //
-                                      (*iter)->GetContactForce(), VNULL,                                      //
-                                      (*iter)->GetObjA(), (*iter)->GetObjB(),                                 //
-                                      -1);
+        bool proceed = callback->OnReportContact((*iter)->GetContactP1(), (*iter)->GetContactP2(),                       //
+                                                 (*iter)->GetContactPlane(),                                             //
+                                                 (*iter)->GetContactDistance(), (*iter)->GetEffectiveCurvatureRadius(),  //
+                                                 (*iter)->GetContactForce(), (*iter)->GetContactTorque(),                //
+                                                 (*iter)->GetObjA(), (*iter)->GetObjB(),                                 //
+                                                 -1);
         if (!proceed)
             break;
         ++iter;
