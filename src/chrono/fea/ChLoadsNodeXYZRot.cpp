@@ -103,8 +103,8 @@ ChLoadNodeXYZRotNodeXYZRot::ChLoadNodeXYZRotNodeXYZRot(std::shared_ptr<ChNodeFEA
 }
 
 void ChLoadNodeXYZRotNodeXYZRot::ComputeQ(ChState* state_x, ChStateDelta* state_w) {
-    auto mbodyA = std::dynamic_pointer_cast<ChBody>(this->loadables[0]);
-    auto mbodyB = std::dynamic_pointer_cast<ChBody>(this->loadables[1]);
+    auto mbodyA = std::dynamic_pointer_cast<ChNodeFEAxyzrot>(this->loadables[0]);
+    auto mbodyB = std::dynamic_pointer_cast<ChNodeFEAxyzrot>(this->loadables[1]);
 
     ChFrameMoving<> bodycoordA, bodycoordB;
     if (state_x) {
