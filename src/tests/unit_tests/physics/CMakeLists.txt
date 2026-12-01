@@ -26,6 +26,7 @@ SET(TESTS
     utest_CH_solver_apgd
     utest_CH_solver_vi
     utest_CH_bushing_plastic
+    utest_CH_newton_stiff_radiation
 )
 
 if(CH_ENABLE_MODULE_PARDISO_MKL)
