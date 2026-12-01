@@ -16,7 +16,8 @@
 // at any position along the shape and any rotation of the sphere, independent of
 // the length of the shape. An ellipsoid and a cylinder lying across the cylinder
 // must get a normal without component along the axis of the cylinder (and, for the
-// crossed cylinders, without component along either axis).
+// crossed cylinders, without component along either axis). On cylinders of 10 to
+// 1000 m, the normal of an ellipsoid must never be reversed.
 //
 // =============================================================================
 
@@ -232,5 +233,124 @@ TEST(BulletCollision, CurvedShapesOnLongCylinder) {
         const double rc = 0.05;
         auto crossed = [=](std::shared_ptr<ChContactMaterial> mat) { return chrono_types::make_shared<ChBodyEasyCylinder>(ChAxis::Y, rc, 0.2, 1000, false, true, mat); };
         CheckBodyOnLongCylinder(crossed, [=](double) { return rc; }, rc, length, 1e-12, 1e-12, "crossed cylinder");
+    }
+}
+
+// Bullet is compiled in single precision unless CH_USE_BULLET_DOUBLE is set. Two unit spheres 1e-10 apart along X
+// reveal the precision: a double precision distance resolves the overlap, a single precision one does not.
+static bool BulletUsesDoublePrecision() {
+    ChSystemSMC sys;
+    sys.SetCollisionSystemType(ChCollisionSystem::Type::BULLET);
+    auto mat = chrono_types::make_shared<ChContactMaterialSMC>();
+    auto sphere1 = chrono_types::make_shared<ChBodyEasySphere>(1.0, 1000, false, true, mat);
+    sphere1->SetFixed(true);
+    sys.Add(sphere1);
+    auto sphere2 = chrono_types::make_shared<ChBodyEasySphere>(1.0, 1000, false, true, mat);
+    sphere2->SetPos(ChVector3d(2.0 - 1e-10, 0, 0));
+    sys.Add(sphere2);
+    sys.GetCollisionSystem()->BindAll();
+    sys.ComputeCollisions();
+    auto reporter = chrono_types::make_shared<SphereContactReporter>();
+    sys.GetContactContainer()->ReportAllContacts(reporter);
+    return reporter->num_contacts == 1 && std::abs(reporter->dist + 1e-10) < 1e-12;
+}
+
+// Contact normals of a body on a fixed cylinder, oriented from the cylinder to the body
+class OrientedNormalReporter : public ChContactContainer::ReportContactCallback {
+  public:
+    OrientedNormalReporter(ChContactable* cylinder) : m_cylinder(cylinder) {}
+
+    virtual bool OnReportContact(const ChVector3d& pA,
+                                 const ChVector3d& pB,
+                                 const ChMatrix33<>& plane_coord,
+                                 double distance,
+                                 double eff_radius,
+                                 const ChVector3d& react_forces,
+                                 const ChVector3d& react_torques,
+                                 ChContactable* contactobjA,
+                                 ChContactable* contactobjB,
+                                 int constraint_offset) override {
+        // the contact normal points from object A to object B
+        ChVector3d n = plane_coord.GetAxisX();
+        if (contactobjB == m_cylinder)
+            n = -n;
+        num_contacts++;
+        if (n.z() <= 0)
+            num_reversed++;
+        normal_x = std::max(normal_x, std::abs(n.x()));
+        normal_y = std::max(normal_y, std::abs(n.y()));
+        min_dist = std::min(min_dist, distance);
+        return true;
+    }
+
+    int num_contacts = 0;
+    int num_reversed = 0;
+    double normal_x = 0;
+    double normal_y = 0;
+    double min_dist = 1e30;
+
+  private:
+    ChContactable* m_cylinder;
+};
+
+// An ellipsoid rolling on top of a cylinder 10, 100 and 1000 m long. GJK builds long, thin simplices from the support
+// points at the two ends of the cylinder. The closest point of such a triangle used to be computed with large rounding
+// errors, which tilted the separating axis; on cylinders of 100 m and more the direction check at the end of the GJK
+// pair detector then reversed the normal of a few percent of the contacts (double precision). Every contact normal
+// must point from the cylinder to the ellipsoid and have no component along the axis. In double precision Bullet,
+// every position must have a contact with a normal within 1e-5 rad of the vertical (the exact normal, by symmetry) and
+// the depth exact to 1e-7 m; single precision is not accurate enough on shapes this long.
+TEST(BulletCollision, CurvedShapeOnVeryLongCylinder) {
+    const bool double_precision = BulletUsesDoublePrecision();
+    const ChVector3d semi(0.05, 0.04, 0.03);
+    const double r = 0.1;
+    const double depth = 1e-5;
+
+    for (double length : {10.0, 100.0, 1000.0}) {
+        ChSystemSMC sys;
+        sys.SetCollisionSystemType(ChCollisionSystem::Type::BULLET);
+        ChCollisionModel::SetDefaultSuggestedEnvelope(0.001);
+        ChCollisionModel::SetDefaultSuggestedMargin(0.001);
+        auto mat = chrono_types::make_shared<ChContactMaterialSMC>();
+
+        auto cylinder = chrono_types::make_shared<ChBodyEasyCylinder>(ChAxis::X, r, length, 1000, false, true, mat);
+        cylinder->SetFixed(true);
+        sys.Add(cylinder);
+        auto ellipsoid = chrono_types::make_shared<ChBodyEasyEllipsoid>(2.0 * semi, 1000, false, true, mat);
+        sys.Add(ellipsoid);
+        sys.GetCollisionSystem()->BindAll();
+
+        int missing = 0, reversed = 0;
+        double worst_x = 0, worst_y = 0, worst_d = 0;
+        const int n = 1000;
+        for (int i = 0; i < n; i++) {
+            double x = (-0.45 + 0.9 * i / (n - 1.0)) * length;
+            double angle = x / semi.y();
+            double height = std::sqrt(std::pow(semi.x() * std::sin(angle), 2) + std::pow(semi.z() * std::cos(angle), 2));
+            ellipsoid->SetPos(ChVector3d(x, 0, r + height - depth));
+            ellipsoid->SetRot(QuatFromAngleY(angle));
+            sys.ComputeCollisions();
+            auto reporter = chrono_types::make_shared<OrientedNormalReporter>(cylinder.get());
+            sys.GetContactContainer()->ReportAllContacts(reporter);
+            if (reporter->num_contacts == 0) {
+                missing++;
+                continue;
+            }
+            reversed += reporter->num_reversed;
+            worst_x = std::max(worst_x, reporter->normal_x);
+            worst_y = std::max(worst_y, reporter->normal_y);
+            worst_d = std::max(worst_d, std::abs(reporter->min_dist + depth));
+        }
+
+        std::cout << "ellipsoid  length " << length << (double_precision ? "  (double)" : "  (single)") << "  positions without contact " << missing << "  reversed normals "
+                  << reversed << "  normal x " << worst_x << "  normal y " << worst_y << "  distance error " << worst_d << std::endl;
+
+        ASSERT_EQ(reversed, 0);
+        ASSERT_LT(worst_x, 1e-12);
+        if (double_precision) {
+            ASSERT_EQ(missing, 0);
+            ASSERT_LT(worst_y, 1e-5);
+            ASSERT_LT(worst_d, 1e-7);
+        }
     }
 }
