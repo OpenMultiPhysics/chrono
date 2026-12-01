@@ -89,6 +89,11 @@ void ChLoadContainer::LoadKRMMatrices(double Kfactor, double Rfactor, double Mfa
     }
 }
 
+void ChLoadContainer::IntStateOnEndStep(double T) {
+    for (auto& load : loadlist)
+        load->LoadIntStateOnEndStep(T);
+}
+
 bool ChLoadContainer::SupportsCheckpoint() const {
     for (const auto& load : loadlist) {
         if (!load->SupportsCheckpoint())

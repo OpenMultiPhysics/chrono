@@ -421,6 +421,9 @@ class ChApi ChLoadBodyBodyBushingPlastic : public ChLoadBodyBodyBushingSpherical
         const ChVector3d& plastic_yield    ///< plastic yield, along the x y z axes of the abs_application
     );
 
+    /// "Virtual" copy constructor (covariant return type).
+    virtual ChLoadBodyBodyBushingPlastic* Clone() const override { return new ChLoadBodyBodyBushingPlastic(*this); }
+
     /// Return false: the plastic deformation is not saved in checkpoints.
     virtual bool SupportsCheckpoint() const override { return false; }
 
@@ -433,9 +436,14 @@ class ChApi ChLoadBodyBodyBushingPlastic : public ChLoadBodyBodyBushingSpherical
     /// This could become nonzero if forces went beyond the plastic yield.
     ChVector3d GetPlasticDeformation() const { return plastic_def; }
 
+    /// Commit the plastic deformation reached at the current state, at the end of a step.
+    /// All force evaluations within a step start from the plastic deformation committed at the end of the last step.
+    virtual void LoadIntStateOnEndStep(double time) override;
+
   protected:
     ChVector3d yield;
-    ChVector3d plastic_def;
+    ChVector3d plastic_def;      ///< plastic deformation at the last evaluated state
+    ChVector3d plastic_def_old;  ///< plastic deformation committed at the end of the last step
 
     /// Implement the computation of the bushing force, in local
     /// coordinates of the loc_application_B.

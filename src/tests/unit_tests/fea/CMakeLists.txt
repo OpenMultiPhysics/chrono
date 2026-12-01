@@ -24,6 +24,7 @@ set(TESTS
     utest_FEA_shellBST
     utest_FEA_smc_contact_energy
     utest_FEA_smc_contact_mesh
+    utest_FEA_bushing_plastic
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
