@@ -58,4 +58,11 @@ endif()
 MESSAGE(STATUS "Add unit test programs for COLLISION")
 build_utests(YES "${TESTS}" "collision" "${LIBS}" "${BULLET_FILES}")
 
+# Tests that use Bullet types directly must use the same Bullet precision as the Chrono library
+if(CH_USE_BULLET_DOUBLE)
+    foreach(PROGRAM ${TESTS})
+        target_compile_definitions(${PROGRAM} PRIVATE BT_USE_DOUBLE_PRECISION)
+    endforeach()
+endif()
+
 
