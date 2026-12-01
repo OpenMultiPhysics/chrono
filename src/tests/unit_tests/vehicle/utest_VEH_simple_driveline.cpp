@@ -18,6 +18,9 @@
 //   and such a torque is not transmitted
 // - ChSimpleDrivelineXWD: driveshaft speed = mean wheel speed / conical ratio, as for the 8WD shafts driveline
 // - ChShaftsDriveline6WD: the front conical gear uses the front ratio and both rear conical gears the rear ratio
+// - ChSimpleTrackDriveline: driveshaft speed = mean sprocket speed, positive for forward motion (the driveline has no
+//   conical gear: a BDS driveline with conical ratio r reports mean sprocket speed / r); driveshaft power = sum of
+//   sprocket powers; a positive engine torque drives the vehicle forward
 //
 // =============================================================================
 
@@ -29,8 +32,10 @@
 
 #include "chrono_vehicle/terrain/RigidTerrain.h"
 #include "chrono_vehicle/wheeled_vehicle/driveline/ChSimpleDriveline.h"
+#include "chrono/solver/ChIterativeSolverVI.h"
 
 #include "chrono_models/vehicle/hmmwv/HMMWV.h"
+#include "chrono_models/vehicle/m113/M113.h"
 #include "chrono_models/vehicle/mrole/mrole.h"
 #include "chrono_models/vehicle/mrole/mrole_VehicleFull.h"
 #include "chrono_models/vehicle/mrole/driveline/mrole_Driveline6WD.h"
@@ -234,4 +239,66 @@ TEST(ChShaftsDriveline6WD, ConicalGearRatios) {
         EXPECT_NEAR(axle_torque(3), 0.5 * torque / 0.2, 1e-2 * torque);
         EXPECT_NEAR(axle_torque(0), 0, 1e-2 * torque);
     }
+}
+
+// -----------------------------------------------------------------------------
+
+TEST(ChSimpleTrackDriveline, DriveshaftSpeedSign) {
+    // M113 with the simple track driveline and a shafts engine and automatic transmission, at rest on flat ground,
+    // full throttle for 0.4 s. Before, the driveshaft speed was the mean sprocket axle speed, i.e. the negative of the
+    // sprocket speed: the transmission received a negative speed for forward motion and the driveshaft power had the
+    // opposite sign of the power delivered to the sprockets.
+    m113::M113 m113;
+    m113.SetContactMethod(ChContactMethod::NSC);
+    m113.SetTrackShoeType(TrackShoeType::SINGLE_PIN);
+    m113.SetDrivelineType(DrivelineTypeTV::SIMPLE);
+    m113.SetEngineType(EngineModelType::SHAFTS);
+    m113.SetTransmissionType(TransmissionModelType::AUTOMATIC_SHAFTS);
+    m113.SetInitPosition(ChCoordsys<>(ChVector3d(0, 0, 0.8), QUNIT));
+    m113.Initialize();
+    auto& vehicle = m113.GetVehicle();
+    auto sys = vehicle.GetSystem();
+    sys->SetSolverType(ChSolver::Type::BARZILAIBORWEIN);
+    std::static_pointer_cast<ChIterativeSolverVI>(sys->GetSolver())->SetMaxIterations(150);
+    auto driveline = vehicle.GetDriveline();
+    auto powertrain = vehicle.GetPowertrainAssembly();
+
+    // Flat terrain under the lowest track shoes (0.03 m below the shoe centers: height of a shoe center above the ground
+    // in static equilibrium)
+    double zmin = 1e9;
+    for (auto side : {LEFT, RIGHT})
+        for (size_t i = 0; i < vehicle.GetTrackAssembly(side)->GetNumTrackShoes(); i++)
+            zmin = std::min(zmin, vehicle.GetTrackAssembly(side)->GetTrackShoe(i)->GetShoeBody()->GetPos().z());
+    RigidTerrain terrain(sys);
+    ChContactMaterialData minfo;
+    minfo.mu = 0.8f;
+    terrain.AddPatch(minfo.CreateMaterial(ChContactMethod::NSC), ChCoordsys<>(ChVector3d(0, 0, zmin - 0.03), QUNIT), 100, 20);
+    terrain.Initialize();
+
+    DriverInputs inputs = {0, 1, 0, 0};  // full throttle
+    const double step_tv = 5e-4;
+    double time = 0;
+    for (int i = 0; i < 800; i++) {
+        terrain.Synchronize(time);
+        m113.Synchronize(time, inputs);
+
+        // Kinematics and power balance (no steering, torque bias 1: equal split)
+        double w_left = driveline->GetSprocketSpeed(LEFT);
+        double w_right = driveline->GetSprocketSpeed(RIGHT);
+        double w_driveshaft = driveline->GetOutputDriveshaftSpeed();
+        EXPECT_NEAR(w_driveshaft, 0.5 * (w_left + w_right), 1e-12 * (1 + std::abs(w_driveshaft)));
+        double power_in = powertrain->GetTransmission()->GetOutputDriveshaftTorque() * w_driveshaft;
+        double power_out = driveline->GetSprocketTorque(LEFT) * w_left + driveline->GetSprocketTorque(RIGHT) * w_right;
+        EXPECT_NEAR(power_out, power_in, 1e-9 * (1 + std::abs(power_in)));
+
+        terrain.Advance(step_tv);
+        m113.Advance(step_tv);
+        time += step_tv;
+    }
+
+    // The positive engine torque drives the vehicle forward, with positive driveshaft speed and torque
+    EXPECT_GT(vehicle.GetSpeed(), 0.1);
+    EXPECT_GT(driveline->GetOutputDriveshaftSpeed(), 0);
+    EXPECT_GT(powertrain->GetTransmission()->GetOutputDriveshaftTorque(), 0);
+    EXPECT_GT(powertrain->GetEngine()->GetMotorSpeed(), 0);
 }
