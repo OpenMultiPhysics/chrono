@@ -129,6 +129,8 @@ void ChTimestepperHHT::PrepareStep() {
 void ChTimestepperHHT::Increment() {
     // Scatter the current estimate of state at time T+h
     integrable->StateScatter(Xnew, Vnew, T + h, UpdateFlags::UPDATE_ALL_NO_VISUAL);
+    // Constraint Jacobians at the current iterate, for the residual term Cq'*l (the last solver setup may be older)
+    integrable->LoadConstraintJacobians();
 
     // Initialize the two segments of the RHS
     R = Rold;      // terms related to state at time T
