@@ -218,8 +218,9 @@ ChVector3d ChContactSegmentXYZRot::GetContactPoint(const ChVector3d& loc_point, 
     double s2 = ComputeUfromP(loc_point);
     double s1 = 1 - s2;
 
+    // The state of each node holds its position and rotation (7 coordinates)
     ChVector3d A1(state_x.segment(0, 3));
-    ChVector3d A2(state_x.segment(3, 3));
+    ChVector3d A2(state_x.segment(7, 3));
 
     return s1 * A1 + s2 * A2;
 }
@@ -232,8 +233,9 @@ ChVector3d ChContactSegmentXYZRot::GetContactPointSpeed(const ChVector3d& loc_po
     double s2 = ComputeUfromP(loc_point);
     double s1 = 1 - s2;
 
+    // The state velocity of each node holds its linear and angular velocity (6 coordinates)
     ChVector3d A1_dt(state_w.segment(0, 3));
-    ChVector3d A2_dt(state_w.segment(3, 3));
+    ChVector3d A2_dt(state_w.segment(6, 3));
 
     return s1 * A1_dt + s2 * A2_dt;
 }
@@ -270,15 +272,16 @@ void ChContactSegmentXYZRot::ContactComputeQ(const ChVector3d& F,
                                              ChVectorDynamic<>& Q,
                                              int offset) {
     ChVector3d A1(state_x.segment(0, 3));
-    ChVector3d A2(state_x.segment(3, 3));
+    ChVector3d A2(state_x.segment(7, 3));
 
     bool in_segment = false;
     double s2 = -1;
     /*double dist =*/utils::PointLineDistance(point, A1, A2, s2, in_segment);
     double s1 = 1 - s2;
 
+    // Generalized forces of the two nodes: force (3 coordinates), then torque (3 coordinates)
     Q.segment(offset + 0, 3) = F.eigen() * s1;
-    Q.segment(offset + 3, 3) = F.eigen() * s2;
+    Q.segment(offset + 6, 3) = F.eigen() * s2;
 
     if (!T.IsNull()) {
         ChCoordsys<> C1(state_x.segment(0, 7));
