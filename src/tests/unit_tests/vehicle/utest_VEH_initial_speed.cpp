@@ -284,6 +284,26 @@ TEST(ChVehicleInitialSpeed, Trailer) {
     }
 }
 
+TEST(ChVehicleInitialSpeed, Kraz_wheel_spin) {
+    // Kraz::SetInitWheelAngVel sets the initial spin of the tractor wheels (left and right of each axle, front to back).
+    // Before, the values were stored but not used: the tractor wheels started without spin.
+    std::vector<double> omega = {17.0, 17.5, 18.0, 18.5, 19.0, 19.5};
+    kraz::Kraz kraz;
+    kraz.SetInitPosition(ChCoordsys<>(ChVector3d(0, 0, 0.6), QUNIT));
+    kraz.SetInitFwdVel(v0);
+    kraz.SetInitWheelAngVel(omega);
+    kraz.Initialize();
+    auto& tractor = kraz.GetTractor();
+    for (size_t a = 0; a < tractor.GetAxles().size(); a++) {
+        auto axle = tractor.GetAxle((int)a);
+        for (auto& wheel : axle->GetWheels()) {
+            double w = omega[2 * a + (wheel->GetSide() == LEFT ? 0 : 1)];
+            EXPECT_NEAR(wheel->GetSpindle()->GetAngVelLocal().y(), w, 1e-12 * w);
+            EXPECT_NEAR(axle->m_suspension->GetAxleSpeed(wheel->GetSide()), -w, 1e-12 * w);
+        }
+    }
+}
+
 // Check that all nodes of the deformable tires move with the rigid-body velocity field of their wheel: position rates
 // v + w x r, ANCF gradient rates w x D, angular velocities of nodes with rotational coordinates w.
 static void TestDeformableTire(TireModelType tire_type) {
