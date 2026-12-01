@@ -25,6 +25,7 @@ set(TESTS
     utest_FEA_smc_contact_energy
     utest_FEA_smc_contact_mesh
     utest_FEA_bushing_plastic
+    utest_FEA_loads_fixed_nodes
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)

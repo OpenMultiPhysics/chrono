@@ -151,6 +151,8 @@ void ChLoad::LoadIntLoadResidual_F(ChVectorDynamic<>& R, double c) {
                 R(row + moffset) += loader->Q(rowQ) * c;
                 ++rowQ;
             }
+        } else {
+            rowQ += loader->GetLoadable()->GetSubBlockSize(i);  // skip the rows of inactive sub-blocks
         }
     }
 }
@@ -161,6 +163,7 @@ void ChLoad::LoadIntLoadResidual_Mv(ChVectorDynamic<>& R, const ChVectorDynamic<
     // fetch w as a contiguous vector
     ChVectorDynamic<> grouped_w(LoadGetNumCoordsVelLevel());
     ChVectorDynamic<> grouped_cMv(LoadGetNumCoordsVelLevel());
+    grouped_w.setZero();
     unsigned int rowQ = 0;
     for (unsigned int i = 0; i < loader->GetLoadable()->GetNumSubBlocks(); ++i) {
         if (loader->GetLoadable()->IsSubBlockActive(i)) {
@@ -169,6 +172,8 @@ void ChLoad::LoadIntLoadResidual_Mv(ChVectorDynamic<>& R, const ChVectorDynamic<
                 grouped_w(rowQ) = w(row + moffset);
                 ++rowQ;
             }
+        } else {
+            rowQ += loader->GetLoadable()->GetSubBlockSize(i);  // skip the rows of inactive sub-blocks
         }
     }
     // do computation R=c*M*v
@@ -181,6 +186,8 @@ void ChLoad::LoadIntLoadResidual_Mv(ChVectorDynamic<>& R, const ChVectorDynamic<
                 R(row + moffset) += grouped_cMv(rowQ);
                 ++rowQ;
             }
+        } else {
+            rowQ += loader->GetLoadable()->GetSubBlockSize(i);  // skip the rows of inactive sub-blocks
         }
     }
 }
@@ -197,6 +204,8 @@ void ChLoad::LoadIntLoadLumpedMass_Md(ChVectorDynamic<>& Md, double& err, double
                 Md(row + moffset) += c * m_jacobians->M(rowQ, rowQ);
                 ++rowQ;
             }
+        } else {
+            rowQ += loader->GetLoadable()->GetSubBlockSize(i);  // skip the rows of inactive sub-blocks
         }
     }
     err = m_jacobians->M.sum() - m_jacobians->M.diagonal().sum();
@@ -292,6 +301,8 @@ void ChLoadCustom::LoadIntLoadResidual_F(ChVectorDynamic<>& R, const double c) {
                 R(row + moffset) += load_Q(rowQ) * c;
                 ++rowQ;
             }
+        } else {
+            rowQ += loadable->GetSubBlockSize(i);  // skip the rows of inactive sub-blocks
         }
     }
 }
@@ -310,6 +321,8 @@ void ChLoadCustom::LoadIntLoadResidual_Mv(ChVectorDynamic<>& R, const ChVectorDy
                 grouped_w(rowQ) = w(row + moffset);
                 ++rowQ;
             }
+        } else {
+            rowQ += loadable->GetSubBlockSize(i);  // skip the rows of inactive sub-blocks
         }
     }
     // do computation R=c*M*v
@@ -323,6 +336,8 @@ void ChLoadCustom::LoadIntLoadResidual_Mv(ChVectorDynamic<>& R, const ChVectorDy
                 R(row + moffset) += grouped_cMv(rowQ);
                 ++rowQ;
             }
+        } else {
+            rowQ += loadable->GetSubBlockSize(i);  // skip the rows of inactive sub-blocks
         }
     }
 }
@@ -339,6 +354,8 @@ void ChLoadCustom::LoadIntLoadLumpedMass_Md(ChVectorDynamic<>& Md, double& err, 
                 Md(row + moffset) += c * m_jacobians->M(rowQ, rowQ);
                 ++rowQ;
             }
+        } else {
+            rowQ += loadable->GetSubBlockSize(i);  // skip the rows of inactive sub-blocks
         }
     }
     err = m_jacobians->M.sum() - m_jacobians->M.diagonal().sum();
@@ -498,6 +515,8 @@ void ChLoadCustomMultiple::LoadIntLoadResidual_Mv(ChVectorDynamic<>& R, const Ch
                     grouped_w(rowQ) = w(row + moffset);
                     ++rowQ;
                 }
+            } else {
+                rowQ += loadables[k]->GetSubBlockSize(i);  // skip the rows of inactive sub-blocks
             }
         }
     }
@@ -514,6 +533,8 @@ void ChLoadCustomMultiple::LoadIntLoadResidual_Mv(ChVectorDynamic<>& R, const Ch
                     R(row + moffset) += grouped_cMv(rowQ);
                     ++rowQ;
                 }
+            } else {
+                rowQ += loadables[k]->GetSubBlockSize(i);  // skip the rows of inactive sub-blocks
             }
         }
     }
@@ -532,6 +553,8 @@ void ChLoadCustomMultiple::LoadIntLoadLumpedMass_Md(ChVectorDynamic<>& Md, doubl
                     Md(row + moffset) += c * m_jacobians->M(rowQ, rowQ);
                     ++rowQ;
                 }
+            } else {
+                rowQ += loadables[k]->GetSubBlockSize(i);  // skip the rows of inactive sub-blocks
             }
         }
     }
