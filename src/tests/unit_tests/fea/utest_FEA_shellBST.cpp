@@ -20,16 +20,23 @@
 //     clamped circular plate of radius R:                 w_max = q R^4 / (64 D)
 //     cantilever strip of length L, width b, tip load P:  w_max = P L^3 / (3 D b)   (nu = 0)
 //   with D = E t^3 / (12 (1 - nu^2)). The sum of the support reactions must balance the applied load.
+// - Plate read from a Wavefront OBJ file (ChMeshFileLoader::BSTShellFromObjFile): reference positions of the nodes,
+//   neighbouring nodes (none across boundary edges, degenerate faces and the third face of a non-manifold edge) and
+//   the simply supported and clamped plate deflections, as for the same mesh built directly.
 //
 // =============================================================================
 
 #include <array>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <vector>
 
+#include "chrono/core/ChDataPath.h"
 #include "chrono/fea/ChElementShellBST.h"
 #include "chrono/fea/ChMesh.h"
+#include "chrono/fea/ChMeshFileLoader.h"
 #include "chrono/fea/ChNodeFEAxyz.h"
 #include "chrono/physics/ChSystemNSC.h"
 #include "chrono/solver/ChDirectSolverLS.h"
@@ -350,4 +357,98 @@ TEST(ShellBST, cantilever_strip) {
     std::cout << "cantilever strip: w/w_exact = " << model.MaxDeflection() / exact << std::endl;
     ASSERT_NEAR(model.MaxDeflection() / exact, 1.0, 0.02);
     ASSERT_NEAR(R.z(), -P, 1e-6 * P);
+}
+
+TEST(ShellBST, plate_from_obj_file) {
+    double a = 0.5, q = 1e-2, nu = 0.3;
+    TriMesh m = RectangleMesh(a, a, 16, 16, false);
+
+    // reference: neighbouring node (index) of each edge of each element, -1 across a boundary edge
+    ShellModel reference(m, nu, free_edges);
+    std::map<ChNodeFEAxyz*, int> node_index;
+    for (int i = 0; i < (int)reference.nodes.size(); i++)
+        node_index[reference.nodes[i].get()] = i;
+
+    std::string out_dir = GetChronoTestOutputPath() + "/fea_shellBST";
+    ASSERT_TRUE(CreateOutputDirectory(std::filesystem::path(out_dir)));
+
+    // OBJ file of the plate, optionally followed by a degenerate face (repeated vertex) and a third face on an inner
+    // edge (non-manifold), out of the plane
+    auto write_obj = [&](const std::string& filename, bool defects) {
+        std::ofstream obj(filename);
+        for (auto& p : m.p)
+            obj << "v " << p.x() << " " << p.y() << " " << p.z() << "\n";
+        if (defects)
+            obj << "v " << 0.5 * a << " " << 0.5 * a << " " << 0.1 << "\n";
+        for (auto& tr : m.tri)
+            obj << "f " << tr[0] + 1 << " " << tr[1] + 1 << " " << tr[2] + 1 << "\n";
+        if (defects) {
+            obj << "f " << m.tri[40][0] + 1 << " " << m.tri[40][0] + 1 << " " << m.tri[40][1] + 1 << "\n";
+            obj << "f " << m.tri[200][0] + 1 << " " << m.tri[200][1] + 1 << " " << m.p.size() + 1 << "\n";
+        }
+    };
+
+    auto elasticity = chrono_types::make_shared<ChElasticityKirchhoffIsothropic>(E, nu);
+    auto material = chrono_types::make_shared<ChMaterialShellKirchhoff>(elasticity);
+    material->SetDensity(7800);
+
+    // neighbours and reference positions
+    {
+        std::string filename = out_dir + "/plate_defects.obj";
+        write_obj(filename, true);
+        auto mesh = chrono_types::make_shared<ChMesh>();
+        ChMeshFileLoader::BSTShellFromObjFile(mesh, filename.c_str(), material, t);
+        ASSERT_EQ(mesh->GetNumNodes(), m.p.size() + 1);
+        ASSERT_EQ(mesh->GetNumElements(), m.tri.size() + 2);
+        for (unsigned int i = 0; i < m.p.size(); i++) {
+            auto node = std::dynamic_pointer_cast<ChNodeFEAxyz>(mesh->GetNode(i));
+            ASSERT_NEAR((node->GetX0() - m.p[i]).Length(), 0, 1e-12) << "node " << i;
+        }
+        std::map<ChNodeFEAxyz*, int> loaded_index;
+        for (unsigned int i = 0; i < mesh->GetNumNodes(); i++)
+            loaded_index[std::dynamic_pointer_cast<ChNodeFEAxyz>(mesh->GetNode(i)).get()] = i;
+        for (unsigned int e = 0; e < mesh->GetNumElements(); e++) {
+            auto element = std::dynamic_pointer_cast<ChElementShellBST>(mesh->GetElement(e));
+            for (unsigned int k = 0; k < 3; k++) {
+                int nb = element->GetNodeNeighbour(k) ? loaded_index[element->GetNodeNeighbour(k).get()] : -1;
+                int nb_ref = -1;
+                if (e < m.tri.size() && reference.elements[e]->GetNodeNeighbour(k))
+                    nb_ref = node_index[reference.elements[e]->GetNodeNeighbour(k).get()];
+                ASSERT_EQ(nb, nb_ref) << "element " << e << " edge " << k;
+            }
+        }
+    }
+
+    // simply supported and clamped plate
+    for (bool clamped : {false, true}) {
+        std::string filename = out_dir + "/plate.obj";
+        write_obj(filename, false);
+        ChSystemNSC sys;
+        auto mesh = chrono_types::make_shared<ChMesh>();
+        sys.Add(mesh);
+        ChMeshFileLoader::BSTShellFromObjFile(mesh, filename.c_str(), material, t);
+        for (unsigned int e = 0; e < mesh->GetNumElements(); e++) {
+            auto element = std::dynamic_pointer_cast<ChElementShellBST>(mesh->GetElement(e));
+            for (unsigned int k = 0; k < 3; k++)
+                if (clamped && !element->GetNodeNeighbour(k))
+                    element->SetEdgeClamped(k, true);
+        }
+        auto F = reference.PressureLoads(m, q);
+        for (unsigned int i = 0; i < m.p.size(); i++) {
+            auto node = std::dynamic_pointer_cast<ChNodeFEAxyz>(mesh->GetNode(i));
+            node->SetFixed(reference.on_boundary[i]);
+            node->SetForce(F[i]);
+        }
+        sys.SetSolver(chrono_types::make_shared<ChSolverSparseLU>());
+        sys.DoStaticLinear();
+
+        double w = 0;
+        for (unsigned int i = 0; i < m.p.size(); i++) {
+            auto node = std::dynamic_pointer_cast<ChNodeFEAxyz>(mesh->GetNode(i));
+            w = std::max(w, std::abs(node->GetPos().z() - m.p[i].z()));
+        }
+        double exact = (clamped ? 0.00126532 : 0.00406235) * q * std::pow(a, 4) / PlateStiffness(nu);
+        std::cout << (clamped ? "clamped" : "simply supported") << " plate from OBJ file: w/w_exact = " << w / exact << std::endl;
+        ASSERT_NEAR(w / exact, 1.0, clamped ? 0.06 : 0.01);
+    }
 }
