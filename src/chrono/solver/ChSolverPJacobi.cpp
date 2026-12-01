@@ -15,6 +15,7 @@
 #include <algorithm>
 
 #include "chrono/solver/ChSolverPJacobi.h"
+#include "chrono/solver/ChConstraintRollingNormal.h"
 #include "chrono/utils/ChConstants.h"
 
 namespace chrono {
@@ -68,6 +69,9 @@ double ChSolverPJacobi::Solve(ChSystemDescriptor& sysd) {
     // 4) Perform the iteration loops
     ChVectorDynamic<> delta_gammas(constraints.size());
 
+    // Changes of the normal contact multipliers made by the projection onto the rolling friction cones
+    std::vector<std::pair<ChConstraint*, double>> delta_normals;
+
     std::fill(violation_history.begin(), violation_history.end(), 0.0);
     std::fill(dlambda_history.begin(), dlambda_history.end(), 0.0);
 
@@ -77,6 +81,7 @@ double ChSolverPJacobi::Solve(ChSystemDescriptor& sysd) {
 
         maxviolation = 0;
         maxdeltalambda = 0;
+        delta_normals.clear();
 
         for (unsigned int ic = 0; ic < constraints.size(); ic++) {
             // skip computations if constraint not active.
@@ -106,6 +111,16 @@ double ChSolverPJacobi::Solve(ChSystemDescriptor& sysd) {
                     i_friction_comp++;
 
                     if (i_friction_comp == 3) {
+                        // The projection onto the rolling and spinning friction cone also changes the multiplier of
+                        // the normal contact constraint, which must then be applied to the variables as well.
+                        ChConstraint* normal = nullptr;
+                        double old_lambda_normal = 0;
+                        if (auto rolling = dynamic_cast<ChConstraintRollingNormal*>(constraints[ic - 2])) {
+                            normal = rolling->GetNormalConstraint();
+                            if (normal)
+                                old_lambda_normal = normal->GetLagrangeMultiplier();
+                        }
+
                         constraints[ic - 2]->Project();  // the N normal component will take care of N,U,V
                         double new_lambda_0 = constraints[ic - 2]->GetLagrangeMultiplier();
                         double new_lambda_1 = constraints[ic - 1]->GetLagrangeMultiplier();
@@ -122,6 +137,14 @@ double ChSolverPJacobi::Solve(ChSystemDescriptor& sysd) {
                         delta_gammas[ic - 2] = new_lambda_0 - old_lambda_friction[0];
                         delta_gammas[ic - 1] = new_lambda_1 - old_lambda_friction[1];
                         delta_gammas[ic - 0] = new_lambda_2 - old_lambda_friction[2];
+                        if (normal) {
+                            double new_lambda_normal = normal->GetLagrangeMultiplier();
+                            if (m_shlambda != 1.0) {
+                                new_lambda_normal = m_shlambda * new_lambda_normal + (1.0 - m_shlambda) * old_lambda_normal;
+                                normal->SetLagrangeMultiplier(new_lambda_normal);
+                            }
+                            delta_normals.push_back({normal, new_lambda_normal - old_lambda_normal});
+                        }
                         // Do NOT update the primal variables now - postponed
 
                         candidate_violation = std::max({constraints[ic - 2]->GetSchurComplement() * fabs(delta_gammas[ic - 2]),
@@ -170,6 +193,8 @@ double ChSolverPJacobi::Solve(ChSystemDescriptor& sysd) {
 
         // Now, after all deltas are updated, sweep through all constraints and increment  q += [invM][Cq]'* delta_l
         sysd.SchurComplementIncrementVariables(delta_gammas);
+        for (const auto& dn : delta_normals)
+            dn.first->IncrementState(dn.second);
 
         // For recording into violation history, if debugging
         if (this->record_violation_history)
