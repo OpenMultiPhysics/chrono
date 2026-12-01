@@ -21,6 +21,7 @@ if(CH_ENABLE_MODULE_VEHICLE_MODELS)
       utest_VEH_marder_mesh_vis
       utest_VEH_initial_speed
       utest_VEH_simple_driveline
+      utest_VEH_deformable_tire_force
   )
   build_utests(YES "${MODEL_TESTS}" "vehicle" "${LIBS};ChronoModels_vehicle" "${UTILS}")
 endif()
