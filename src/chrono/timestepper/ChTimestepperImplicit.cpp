@@ -435,6 +435,11 @@ void ChTimestepperImplicit::CalcErrorWeights(const ChVectorDynamic<>& x,
 // Newton iteration reuses this factorization, and a matrix at a state closer to the end of the step keeps its
 // convergence rate (with constraint Jacobians that rotate fast within the step, a matrix at x0 slows it down). For
 // the prediction itself only the right-hand side has to be evaluated at (x0, v); it remains exact for linear systems.
+// The velocities of that state are extrapolated as well, v + h*a with the accelerations stored at the end of the last
+// step (h = T - T_start), so that they are consistent with its positions. With the velocities v of the beginning of the
+// step, a body rotating at w would show a spurious strain rate of order h*w^2 at the guess, and elements whose
+// stiffness depends on the velocities (e.g. structural damping, through the damping stress and the configuration
+// derivative of the damping force) would give a matrix that slows down the modified Newton iteration that reuses it.
 void ChTimestepperImplicit::PredictVelocity(ChIntegrableIIorder* integrable,
                                             const ChState& x0,
                                             const ChStateDelta& v,
@@ -447,16 +452,30 @@ void ChTimestepperImplicit::PredictVelocity(ChIntegrableIIorder* integrable,
                                             double cx,
                                             ChStateDelta& v_new) {
     if (call_setup) {
-        // Set up the matrix at the explicit guess (the solve, with a zero right-hand side, is not used)
+        // Set up the matrix at the explicit guess (the solve, with a zero right-hand side, is not used). The integrable
+        // holds the state at the beginning of the step and the accelerations of the last step.
+        ChState x_start(x0.size(), integrable);
+        ChStateDelta v_start(v.size(), integrable);
+        double T_start = T;
+        integrable->StateGather(x_start, v_start, T_start);
+        ChStateDelta a_start(v.size(), integrable);
+        a_start.setZero(v.size(), integrable);
+        integrable->StateGatherAcceleration(a_start);
+        ChStateDelta v_guess = v + a_start * (T - T_start);
         ChState x_guess(x0.size(), integrable);
-        integrable->StateIncrementX(x_guess, x0, v * hx);
-        integrable->StateScatter(x_guess, v, T, UpdateFlags::UPDATE_ALL_NO_VISUAL);
+        integrable->StateIncrementX(x_guess, x0, v_guess * hx);
+        integrable->StateScatter(x_guess, v_guess, T, UpdateFlags::UPDATE_ALL_NO_VISUAL);
         ChStateDelta Dv_dummy(v.size(), integrable);
         Dv_dummy.setZero(v.size(), integrable);
         ChVectorDynamic<> Dl_dummy = ChVectorDynamic<>::Zero(integrable->GetNumConstraints());
         ChVectorDynamic<> R_dummy = ChVectorDynamic<>::Zero(v.size());
+        // Evaluate the forces at the guess before loading the Jacobians: elements may compute their stiffness and
+        // damping matrices from data cached in their force evaluation (e.g. ChElementShellANCF_3423,
+        // ChElementShellReissner4), which would otherwise belong to another state or be uninitialized.
+        integrable->LoadResidual_F(R_dummy, 1.0);
+        R_dummy.setZero();
         ChVectorDynamic<> Qc_dummy = ChVectorDynamic<>::Zero(integrable->GetNumConstraints());
-        integrable->StateSolveCorrection(Dv_dummy, Dl_dummy, R_dummy, Qc_dummy, ca, cv, cx, x_guess, v, T, false, UpdateFlags::UPDATE_ALL_NO_VISUAL, true, call_analyze);
+        integrable->StateSolveCorrection(Dv_dummy, Dl_dummy, R_dummy, Qc_dummy, ca, cv, cx, x_guess, v_guess, T, false, UpdateFlags::UPDATE_ALL_NO_VISUAL, true, call_analyze);
         call_setup = false;
         call_analyze = false;
         num_step_setups++;
