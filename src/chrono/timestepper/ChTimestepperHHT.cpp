@@ -108,7 +108,12 @@ void ChTimestepperHHT::PrepareStep() {
     Anew = (Vnew - v0) * (1.0 / (h * gamma));
     Xnew = X + V * h + A * (h * h * (0.5 - beta)) + Anew * (h * h * beta);
 
-    Lnew = L;
+    // Start the Newton iteration from zero multipliers, as the implicit Euler and Newmark integrators do, so that the
+    // reactions of the new step are computed in full. Starting from the reactions of the last step gives the same
+    // solution when the Newton iteration converges. But when it does not converge within the step, e.g. with an
+    // iterative solver stopped at its iteration limit, the error of poorly resolved constraint modes is carried over
+    // and accumulated in the multipliers from step to step, which makes the integration unstable.
+    Lnew.setZero(integrable->GetNumConstraints());
 
     CalcErrorWeights(L, reltol, abstolL, ewtL);
 }
