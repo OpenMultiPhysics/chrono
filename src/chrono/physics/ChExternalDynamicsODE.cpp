@@ -36,7 +36,7 @@ void ChExternalDynamicsODE::SetupInitial() {
 
     delete m_variables;
     m_variables = new ChVariablesGenericDiagonalMass(m_nstates);
-    m_variables->GetMassDiagonal().Constant(m_nstates, 1);
+    m_variables->GetMassDiagonal().setOnes();
 
     if (IsStiff()) {
         m_jac.resize(m_nstates, m_nstates);
@@ -208,9 +208,8 @@ void ChExternalDynamicsODE::IntFromDescriptor(const unsigned int off_v,  // offs
 
 void ChExternalDynamicsODE::LoadKRMMatrices(double Kfactor, double Rfactor, double Mfactor) {
     if (IsStiff()) {
-        // Recall to flip sign to load R = -dQ/dv (K is zero here).
-        // The (unit) mass of the states is not included: it is carried by the item's variables, which the system
-        // descriptor already adds to the system matrix (scaled by Mfactor).
+        // Load only Rfactor * R, with R = -dQ/dv (K is zero here).
+        // The mass term (Mfactor times identity) is not included: the descriptor adds it from the item's variables.
         m_KRM.GetMatrix() = -Rfactor * m_jac;
     }
 }
