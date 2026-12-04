@@ -166,15 +166,18 @@ public:
             data.matpoints_data.size() ? data.matpoints_data[i_point].get() : nullptr,
             &data.element_data);
 
-        // To the discrete coordinates (elastic part): 
+        // To the discrete coordinates (elastic part):
+        // The strain energy per unit reference volume is J_t * psi(E_m), where J_t = alpha_t^3 is the volume ratio of the
+        // stress-free thermal expansion F_t and E_m is the Green-Lagrange strain of F_m. Since dE_m = (1/alpha_t) * B(F_m) * dx,
+        // the 1st Piola-Kirchhoff stress is P = alpha_t^2 * F_m * S_m, and the 2nd Piola-Kirchhoff stress of the total
+        // deformation F is S = F^{-1} * P = alpha_t * S_m.
 
         ChMatrixDynamic<> B(6, n_ele_coords_deform);
         ChFEModelDeformation::ComputeB(B, dNdX, F_m);
 
-        // We have:             Fi = - sum (B' * S * w * |J|)
-        // so here we compute  Fi += - B' * S * s
-        Fi.segment(n_ele_coords_thermal, n_ele_coords_deform) += -(B.transpose() * S_stress) * s;
-
+        // We have:             Fi = - sum (alpha_t^2 * B(F_m)' * S_m * w * |J|)
+        // so here we compute  Fi += - alpha_t^2 * B(F_m)' * S_m * s
+        Fi.segment(n_ele_coords_thermal, n_ele_coords_deform) += -(B.transpose() * S_stress) * (alpha_t * alpha_t * s);
 
         //--- THERMAL PROBLEM ---
 
@@ -203,7 +206,7 @@ public:
         data.matpoints_data_aux[i_point].F_m = F_m;
         data.matpoints_data_aux[i_point].F_t_inv = F_t_inv;
         data.matpoints_data_aux[i_point].q_flux = q_flux;
-        data.matpoints_data_aux[i_point].S_pk2 = S_stress;
+        data.matpoints_data_aux[i_point].S_pk2 = alpha_t * S_stress;
     }
 
     /// Sets matrix H = Mfactor*M + Rfactor*dFi/dv + Kfactor*dFi/dx, as scaled sum of the tangent matrices M,R,K,:
@@ -244,10 +247,10 @@ public:
         //  - the H_therm-therm  block has a size of 1*n_nodes x 1*n_nodes and
         // corresponds to the same H matrix of the ChFEModelThermal problem.
         //  - the H_def_therm is 3*n_nodes x 1*n_nodes and H_therm-def is 1*n_nodes x 3*n_nodes and
-        // represent the coupling between temp and deformation in implicit iterations, but these are ignored 
-        // for simplicity, and not computed here.
-        // So, proceed as with a staggered solver:
-
+        // represent the coupling between temp and deformation in implicit iterations. Since T is stored at the
+        // velocity level, H_def_therm is a block of R, the derivative of the elastic forces with respect to T.
+        // H_therm-def is zero, because the heat flux is computed in the reference configuration and the
+        // thermoelastic heating is not modeled.
 
         //--- DEFORMATION PROBLEM ---
 
@@ -312,12 +315,37 @@ public:
             ChMatrixDynamic<> B(6, n_ele_coords_deform);
             ChFEModelDeformation::ComputeB(B, dNdX, F_m);
 
-            H.block(n_ele_coords_thermal, n_ele_coords_thermal, n_ele_coords_deform, n_ele_coords_deform) += Kpfactor * (B.transpose() * C * B);
+            ChStressTensor<> S_stress;
+            this->material_thermalstress->material_stress->ComputeStress(S_stress, F_m, a_l, data.matpoints_data.size() ? data.matpoints_data[i_point].get() : nullptr,
+                                                                         &data.element_data);
 
-            // ***TODO*** add the geometric tangent stiffness
-            
-            if (Rpfactor)
-                H.block(n_ele_coords_thermal, n_ele_coords_thermal, n_ele_coords_deform, n_ele_coords_deform) += Rpfactor * (B.transpose() * D * B);
+            // Tangent of Fi = - sum (alpha_t^2 * B(F_m)' * S_m * w * |J|) (see PointComputeInternalLoads). With
+            // dE_m = (1/alpha_t) * B(F_m) * dx and dF_m = (1/alpha_t) * dF:
+            //   K_def-def = sum (alpha_t * (B(F_m)' * C * B(F_m) + K_geo) * w * |J|)
+            // with the geometric stiffness K_geo = (dN_i/dX' * S_m * dN_j/dX) * I for the nodes i, j.
+            H.block(n_ele_coords_thermal, n_ele_coords_thermal, n_ele_coords_deform, n_ele_coords_deform) += (Kpfactor * alpha_t) * (B.transpose() * C * B);
+
+            ChMatrix33d S_m;
+            S_stress.ConvertToMatrix(S_m);
+            ChMatrixDynamic<> G = dNdX.transpose() * S_m * dNdX;
+            for (int i = 0; i < G.rows(); i++)
+                for (int j = 0; j < G.cols(); j++)
+                    for (int k = 0; k < 3; k++)
+                        H(n_ele_coords_thermal + 3 * i + k, n_ele_coords_thermal + 3 * j + k) += Kpfactor * alpha_t * G(i, j);
+
+            if (Rpfactor) {
+                H.block(n_ele_coords_thermal, n_ele_coords_thermal, n_ele_coords_deform, n_ele_coords_deform) += (Rpfactor * alpha_t) * (B.transpose() * D * B);
+
+                // R_def-therm = -dFi/dT = sum (alpha * alpha_t * B(F_m)' * (S_m - C * C_m) * N * w * |J|), from
+                // dalpha_t/dT = alpha, dB(F_m)/dalpha_t = -B(F_m)/alpha_t and dE_m/dalpha_t = -C_m/alpha_t, with C_m = F_m'*F_m
+                // in Voigt notation with engineering shear components (the dependence of a viscous stress on F_m is not included).
+                ChMatrix33d C_m = F_m.transpose() * F_m;
+                ChVectorN<double, 6> C_m_voigt;
+                C_m_voigt << C_m(0, 0), C_m(1, 1), C_m(2, 2), 2 * C_m(1, 2), 2 * C_m(0, 2), 2 * C_m(0, 1);
+                ChVectorN<double, 6> dS = S_stress - C * C_m_voigt;
+                double alpha = material_thermalstress->GetThermalExpansionCoefficient();
+                H.block(n_ele_coords_thermal, 0, n_ele_coords_deform, n_ele_coords_thermal) += (Rpfactor * alpha * alpha_t) * (B.transpose() * dS) * N;
+            }
         }
 
         // M_def-def  matrix : consistent mass matrix:   

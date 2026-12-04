@@ -40,6 +40,7 @@ if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
     utest_FEA_domain_deformation
     utest_FEA_thermal_convection
     utest_FEA_multiphysics_elements
+    utest_FEA_thermo_deformation
   )
 endif()
 
