@@ -17,8 +17,7 @@
 
 namespace chrono {
 
-ChHydraulicActuatorBase::ChHydraulicActuatorBase()
-    : pP(7.6e6), pT(0.1e6), is_attached(false), calculate_consistent_IC(false) {}
+ChHydraulicActuatorBase::ChHydraulicActuatorBase() : is_attached(false), s_0(0), s(0), sd(0), pP(7.6e6), pT(0.1e6), calculate_consistent_IC(false), F0(0) {}
 
 void ChHydraulicActuatorBase::SetPressures(double pump_pressure, double tank_pressure) {
     pP = pump_pressure;
@@ -76,7 +75,10 @@ void ChHydraulicActuatorBase::Initialize(std::shared_ptr<ChBody> body1,  // firs
         m_aloc2 = loc2;
     }
 
+    // Initial actuator length and rate (current values until the first update)
     s_0 = (m_aloc1 - m_aloc2).Length();
+    s = s_0;
+    sd = Vdot((m_aloc1 - m_aloc2).GetNormalized(), body1->PointSpeedLocalToParent(m_loc1) - body2->PointSpeedLocalToParent(m_loc2));
 
     // Resize temporary vector of generalized body forces
     m_Qforce.resize(12);
