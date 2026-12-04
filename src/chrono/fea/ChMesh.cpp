@@ -492,7 +492,8 @@ void ChMesh::ComputeMassProperties(double& mass,           // ChMesh object mass
                                    ChVector3d& com,        // ChMesh center of gravity
                                    ChMatrix33<>& inertia)  // ChMesh inertia tensor
 {
-    // Elements need their precomputed data (phase 1 initialization) to provide mass properties
+    // Elements need their precomputed data (phase 1 initialization) to provide mass properties. This also lumps the
+    // element masses at the nodes (m_TotalMass), including elements without their own ComputeNodalMass.
     InitializePhase(InitPhase::STRUCTURE);
 
     mass = 0;
@@ -506,15 +507,6 @@ void ChMesh::ComputeMassProperties(double& mass,           // ChMesh object mass
     double mJxy = 0;
     double mJyz = 0;
     double mJxz = 0;
-
-    // Initialize all nodal total masses to zero
-    for (unsigned int j = 0; j < vnodes.size(); j++) {
-        vnodes[j]->m_TotalMass = 0.0;
-    }
-    // Loop over all elements and calculate contribution to nodal mass
-    for (unsigned int ie = 0; ie < velements.size(); ie++) {
-        velements[ie]->ComputeNodalMass();
-    }
 
     // Loop over all the nodes of the mesh to obtain total object mass.
     // GetMass() will get the atomic mass attached at the node;
