@@ -208,8 +208,10 @@ void ChExternalDynamicsODE::IntFromDescriptor(const unsigned int off_v,  // offs
 
 void ChExternalDynamicsODE::LoadKRMMatrices(double Kfactor, double Rfactor, double Mfactor) {
     if (IsStiff()) {
-        // Recall to flip sign to load R = -dQ/dv (K is zero here)
-        m_KRM.GetMatrix() = Mfactor * ChMatrixDynamic<>::Identity(m_nstates, m_nstates) - Rfactor * m_jac;
+        // Recall to flip sign to load R = -dQ/dv (K is zero here).
+        // The (unit) mass of the states is not included: it is carried by the item's variables, which the system
+        // descriptor already adds to the system matrix (scaled by Mfactor).
+        m_KRM.GetMatrix() = -Rfactor * m_jac;
     }
 }
 

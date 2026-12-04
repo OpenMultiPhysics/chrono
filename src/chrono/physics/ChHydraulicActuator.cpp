@@ -112,11 +112,10 @@ double ChHydraulicActuatorBase::GetInput(double t) const {
 }
 
 void ChHydraulicActuatorBase::Update(double time, UpdateFlags update_flags) {
-    // Update the external dynamics
-    ChExternalDynamicsODE::Update(time, update_flags);
-
-    // If the actuator is attached to bodies, update its length and rate from the body states
-    // and calculate the generated force to the two bodies.
+    // If the actuator is attached to bodies, update its length and rate from the body states.
+    // This must be done before updating the external dynamics, so that the pressure rates (and their Jacobian) are
+    // evaluated at the current actuator length and rate.
+    ChVector3d dir;
     if (is_attached) {
         m_aloc1 = m_body1->TransformPointLocalToParent(m_loc1);
         m_aloc2 = m_body2->TransformPointLocalToParent(m_loc2);
@@ -124,13 +123,19 @@ void ChHydraulicActuatorBase::Update(double time, UpdateFlags update_flags) {
         auto avel1 = m_body1->PointSpeedLocalToParent(m_loc1);
         auto avel2 = m_body2->PointSpeedLocalToParent(m_loc2);
 
-        ChVector3d dir = (m_aloc1 - m_aloc2).GetNormalized();
+        dir = (m_aloc1 - m_aloc2).GetNormalized();
 
         s = (m_aloc1 - m_aloc2).Length();
         sd = Vdot(dir, avel1 - avel2);
 
         ////std::cout << "time = " << time << "    s=" << s << "   sd=" << sd << std::endl;
+    }
 
+    // Update the external dynamics
+    ChExternalDynamicsODE::Update(time, update_flags);
+
+    // If the actuator is attached to bodies, calculate the generated force to the two bodies.
+    if (is_attached) {
         // Actuator force
         auto f = GetActuatorForce();
         ChVector3d force = f * dir;

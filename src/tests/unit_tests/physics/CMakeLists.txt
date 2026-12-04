@@ -33,6 +33,7 @@ SET(TESTS
     utest_CH_bushing_plastic
     utest_CH_newton_stiff_radiation
     utest_CH_elastic_gear
+    utest_CH_external_dynamics
     utest_CH_hht_iterative_solver
 )
 

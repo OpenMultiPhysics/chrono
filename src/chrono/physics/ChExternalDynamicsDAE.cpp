@@ -356,12 +356,10 @@ void ChExternalDynamicsDAE::LoadKRMMatrices(double Kfactor, double Rfactor, doub
     double time = GetSystem()->GetChTime();
     ComputeForceJacobian(time, Kfactor, Rfactor);
 
-    // Recall to flip sign when loading J = Kfactor * dF/dy + Rfactor * dF/dyd
-    if (InExplicitForm()) {
-        m_KRM.GetMatrix() = Mfactor * ChMatrixDynamic<>::Identity(m_nyd, m_nyd) - m_J;
-    } else {
-        m_KRM.GetMatrix() = Mfactor * m_M - m_J;
-    }
+    // Recall to flip sign when loading J = Kfactor * dF/dy + Rfactor * dF/dyd.
+    // The mass matrix (identity in explicit form, M otherwise) is not included: it is carried by the item's variables,
+    // which the system descriptor already adds to the system matrix (scaled by Mfactor).
+    m_KRM.GetMatrix() = -m_J;
 }
 
 // -----------------------------------------------------------------------------
