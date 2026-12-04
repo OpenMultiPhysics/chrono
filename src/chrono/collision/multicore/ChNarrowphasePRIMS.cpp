@@ -1024,6 +1024,8 @@ int box_box(const real3& posT,
 // In: box at position pos1, with orientation rot1, and half-dimensions hdims1
 //     triangular face defined by points A2, B2, C2
 // Note: a triangle-box collision may return up to 6 contacts
+// The contact normal points from the box to the triangle (so that, as for all other pairs, the contact points satisfy
+// pt2 - pt1 = depth * norm), and depth is negative if the two shapes overlap.
 
 int triangle_box(const real3& pos1,
                  const quaternion& rot1,
@@ -1071,7 +1073,7 @@ int triangle_box(const real3& pos1,
             if (h < separation) {
                 *(pt1 + nc) = box_point;
                 *(pt2 + nc) = box_point - h * nrm2;
-                *(norm + nc) = nrm2;
+                *(norm + nc) = -nrm2;
                 *(depth + nc) = h;
                 *(eff_radius + nc) = edge_radius;
                 nc++;
@@ -1162,7 +1164,7 @@ int triangle_box(const real3& pos1,
             // Add collision pair
             *(pt1 + nc) = Rotate(box_point, rot1) + pos1;
             *(pt2 + nc) = Rotate(tri_point, rot1) + pos1;
-            *(norm + nc) = Rotate(delta / dist, rot1);
+            *(norm + nc) = Rotate(-delta / dist, rot1);
             *(depth + nc) = dist;
             *(eff_radius + nc) = edge_radius;
             nc++;
@@ -1367,7 +1369,7 @@ bool ChNarrowphase::PRIMSCollision(const ConvexBase* shapeA,  // first candidate
     if (shapeA->Type() == ChCollisionShape::Type::BOX && shapeB->Type() == ChCollisionShape::Type::TRIANGLE) {
         nC = triangle_box(shapeA->A(), shapeA->R(), shapeA->Box(), shapeB->Triangles(), separation, ct_norm, ct_depth,
                           ct_pt1, ct_pt2, ct_eff_rad);
-        return false;
+        return true;
     }
 
     if (shapeA->Type() == ChCollisionShape::Type::TRIANGLE && shapeB->Type() == ChCollisionShape::Type::BOX) {
@@ -1376,7 +1378,7 @@ bool ChNarrowphase::PRIMSCollision(const ConvexBase* shapeA,  // first candidate
         for (int i = 0; i < nC; i++) {
             *(ct_norm + i) = -(*(ct_norm + i));
         }
-        return false;
+        return true;
     }
 
     // Contact could not be checked using this CD algorithm
