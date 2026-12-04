@@ -643,11 +643,13 @@ static bool convex_ray(const ConvexBase& shape, const real3& start, const real3&
     if (Length2(v) <= eps2)
         v = -r;
 
+    bool converged = false;
     for (int iter = 0; iter < max_iters && Length2(v) > eps2; iter++) {
         real3 p = mc_utils::TransformSupportVert(&shape, v, 0);
         real3 w = x - p;
         real vw = Dot(v, w);
-        if (vw > 0) {
+        bool moved = (vw > 0);
+        if (moved) {
             real vr = Dot(v, r);
             if (vr >= 0)
                 return false;  // Ray points away from the separating plane
@@ -666,13 +668,23 @@ static bool convex_ray(const ConvexBase& shape, const real3& start, const real3&
         if (!dup && np < 4)
             P[np++] = p;
         real3 c;
-        if (!closest_on_simplex(x, P, np, c))
+        if (!closest_on_simplex(x, P, np, c)) {
+            converged = true;
             break;  // x is inside the simplex, hence inside the shape
+        }
         real3 vnew = x - c;
-        if (dup && Length2(vnew) >= Length2(v) * (1 - real(1e-10)))
-            break;  // No progress
+        // No progress at a fixed x: x is on the boundary of the shape (up to round-off). After x has advanced along
+        // the ray, the distance to the retained simplex may grow and the iteration must go on.
+        if (dup && !moved && Length2(vnew) >= Length2(v) * (1 - real(1e-10))) {
+            converged = true;
+            break;
+        }
         v = vnew;
     }
+
+    // Without convergence, x is still at a finite distance from the shape: the ray passes by it
+    if (!converged && Length2(v) > eps2)
+        return false;
 
     real dist2 = lambda * lambda * rr;
     if (dist2 > mindist2)

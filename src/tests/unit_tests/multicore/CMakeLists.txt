@@ -14,6 +14,7 @@ set(TESTS
     utest_MCORE_contact_forces
     utest_MCORE_mesh_contact
     utest_MCORE_box_triangle
+    utest_MCORE_ray_convex
 )
 
 set(UTILS
