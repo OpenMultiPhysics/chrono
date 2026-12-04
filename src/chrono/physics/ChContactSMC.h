@@ -137,7 +137,8 @@ class ChApi ChContactSMC : public ChContact {
 
     /// Apply contact forces to the two objects.
     /// (new version, for interfacing to ChTimestepper and ChIntegrable)
-    /// With stiff contact, the force is evaluated in the current state of the objects, consistently with its Jacobian.
+    /// With stiff contact, HHT or Newmark, the force is evaluated in the current state of the objects (consistently with
+    /// its Jacobian for stiff contact); otherwise the force computed at the beginning of the step is applied.
     virtual void ContIntLoadResidual_F(ChVectorDynamic<>& R, const double c) override;
 
     /// Inject Jacobian blocks into the system descriptor.
@@ -165,14 +166,24 @@ class ChApi ChContactSMC : public ChContact {
         ChKRMBlock m_KRM;             ///< sum of scaled K and R, with pointers to sparse variables
         ChMatrixDynamic<double> m_K;  ///< K = dQ/dx
         ChMatrixDynamic<double> m_R;  ///< R = dQ/dv
-        ChContactMaterialCompositeSMC m_mat;  ///< composite material for contact pair
-        ChVector3d m_p1_loc;                  ///< contact point on objA, in the frame of its collision model
-        ChVector3d m_p2_loc;                  ///< contact point on objB, in the frame of its collision model
     };
 
-    ChVector3d m_force;        ///< contact force on objB
-    ChVector3d m_torque;       ///< contact torque on objB
-    ChContactJacobian* m_Jac;  ///< contact Jacobian data
+    /// Calculate the contact force and torque in the current state of the two objects, with the contact normal held
+    /// fixed. The penetration is updated with the displacement of the contact points along the normal, to first order
+    /// in the change of state; in the state in which the contact was created, this is the force of Reset.
+    /// Also return the points (expressed in global frame) at which the force is applied in the current state.
+    ChWrenchd CalculateForceTorqueCurrentState(ChVector3d& p1_app, ChVector3d& p2_app);
+
+    ChContactMaterialCompositeSMC m_mat;  ///< composite material for contact pair
+    ChVector3d m_p1_loc;                  ///< contact point on objA, in local coordinates (see GetContactPoint)
+    ChVector3d m_p2_loc;                  ///< contact point on objB, in local coordinates (see GetContactPoint)
+    ChState m_stateA_x_ref;               ///< state positions of objA when the contact was created
+    ChState m_stateB_x_ref;               ///< state positions of objB when the contact was created
+    ChState m_stateA_x;                   ///< work buffer for the current state positions of objA
+    ChState m_stateB_x;                   ///< work buffer for the current state positions of objB
+    ChVector3d m_force;                   ///< contact force on objB, at the beginning of the step
+    ChVector3d m_torque;                  ///< contact torque on objB, at the beginning of the step
+    ChContactJacobian* m_Jac;             ///< contact Jacobian data
 };
 
 }  // end namespace chrono

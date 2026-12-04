@@ -19,6 +19,7 @@ SET(TESTS
     utest_CH_nsc_rolling_friction
     utest_CH_smc_restitution
     utest_CH_smc_stiff_contact
+    utest_CH_smc_iterating_integrator
     utest_CH_pulley
     utest_CH_constraint_tuple
     utest_CH_euler_linearized_damping

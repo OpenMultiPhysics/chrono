@@ -75,6 +75,66 @@ static ChVector3d ContactableAngVel(ChContactable* obj) {
     return VNULL;
 }
 
+// Local coordinates of a point of a contactable object, as interpreted by GetContactPoint and GetContactPointSpeed for
+// a given state. For a moving frame (e.g., a body), these are coordinates in the frame itself, which differs from the
+// frame of the collision model for a body with an auxiliary reference frame.
+static ChVector3d ContactableLocalPoint(ChContactable* obj, const ChVector3d& abs_point) {
+    if (auto frame = dynamic_cast<ChFrameMoving<double>*>(obj))
+        return frame->TransformPointParentToLocal(abs_point);
+    return obj->GetCollisionModelFrame().TransformPointParentToLocal(abs_point);
+}
+
+// Displacement disp of the point of a contactable object with local coordinates loc_point, from the state x_ref to the
+// state x, to first order in the change of state, and displacement disp_app of the point at which the contact force is
+// applied. For a moving frame (e.g., a body) with position X, rotation q and the arm r = p_ref - X_ref of the point:
+//     disp = (X - X_ref) + theta x r,   disp_app = X - X_ref,
+// with theta the rotation vector of q * q_ref^-1. The second-order displacement of the point along its arc (towards the
+// center, by |theta|^2 * |r| / 2 for theta normal to r) is left out: the contact point of a smooth surface is not fixed
+// to the object, and this term would lift a rolling sphere off the surface by R * (w * h)^2 / 2 within a step of size h
+// (2.5 mm for R = 0.5 m, w = 20 rad/s and h = 5 ms), more than a typical penetration. The generalized force consistent
+// with this displacement is the contact force applied at X + r, a point that translates with the object but does not
+// rotate with it (for a sphere, the current contact point). For other contactables (nodes, points of the triangles and
+// segments of FE contact surfaces), the point is an affine function of the state, and the force is applied at it.
+static void ContactPointDisplacement(ChContactable* obj, const ChVector3d& loc_point, const ChState& state_x, const ChState& state_x_ref, ChVector3d& disp, ChVector3d& disp_app) {
+    if (dynamic_cast<ChFrameMoving<double>*>(obj)) {
+        // A moving-frame contactable stores its position and rotation quaternion first (as ChBody and ChParticle do)
+        ChCoordsys<> csys(state_x.segment(0, 7));
+        ChCoordsys<> csys_ref(state_x_ref.segment(0, 7));
+        ChVector3d theta = (csys.rot * csys_ref.rot.GetConjugate()).GetRotVec();
+        disp_app = csys.pos - csys_ref.pos;
+        disp = disp_app + Vcross(theta, csys_ref.TransformDirectionLocalToParent(loc_point));
+    } else {
+        disp = obj->GetContactPoint(loc_point, state_x) - obj->GetContactPoint(loc_point, state_x_ref);
+        disp_app = disp;
+    }
+}
+
+// True if the contact force applied in a residual evaluation must be evaluated in the current state of the two objects,
+// false if the force computed at the beginning of the step can be used.
+// - Integrators that evaluate the forces once per step, at the beginning of the step, see the same force either way.
+// - With HHT and Newmark, a force frozen at the beginning of the step gives a lagged explicit scheme, unstable for any
+//   step size, so the force is evaluated at every iterate.
+// - With stiff contact, the force is evaluated at every iterate, consistently with its Jacobian.
+// - Otherwise (e.g., Euler implicit without stiff contact) the frozen force gives the symplectic Euler treatment of the
+//   contact, stable for h * omega < 2, while the force at the iterate, without its Jacobian, would make the Newton
+//   iteration a fixed-point iteration on the contact, converging only for (h * omega)^2 < 1.
+static bool EvaluateForceAtIterate(const ChSystem* sys, bool stiff) {
+    if (!sys || !sys->GetTimestepper())
+        return false;
+    switch (sys->GetTimestepperType()) {
+        case ChTimestepper::Type::EULER_SEMI_IMPLICIT:
+        case ChTimestepper::Type::EULER_IMPLICIT_LINEARIZED:
+        case ChTimestepper::Type::EULER_IMPLICIT_PROJECTED:
+        case ChTimestepper::Type::TRAPEZOIDAL_LINEARIZED:
+            return false;
+        case ChTimestepper::Type::NEWMARK:
+        case ChTimestepper::Type::HHT:
+            return true;
+        default:
+            return stiff;
+    }
+}
+
 // Rolling and spinning resistance torque on obj2 (expressed in global frame); obj1 receives the opposite torque.
 // The relative angular velocity w = w2 - w1 is split into a rolling part w_r (in the contact plane) and a spinning part
 // w_s (along the contact normal). Each part is opposed by a torque of magnitude mu_r * |Fn| and mu_s * |Fn|,
@@ -360,7 +420,21 @@ void ChContactSMC::Reset(ChContactable* obj_A,                     // contactabl
     // Note: cinfo.distance is the same as this->norm_dist.
     assert(cinfo.distance < 0);
 
-    // Calculate contact force.
+    // Store the data needed to evaluate the contact force in other states of the two objects: the contact points in
+    // local coordinates and the states of the two objects. Some contactables return the underlying material point
+    // rather than the contact point (e.g., the plane projection for a sphere-swept triangle, the node for a node with a
+    // contact radius), so only the displacement of these points is used to update the penetration.
+    m_mat = mat;
+    m_p1_loc = ContactableLocalPoint(this->objA, this->p1);
+    m_p2_loc = ContactableLocalPoint(this->objB, this->p2);
+    m_stateA_x_ref.resize(this->objA->GetContactableNumCoordsPosLevel());
+    m_stateB_x_ref.resize(this->objB->GetContactableNumCoordsPosLevel());
+    m_stateA_x.resize(m_stateA_x_ref.size());
+    m_stateB_x.resize(m_stateB_x_ref.size());
+    this->objA->ContactableGetStateBlockPosLevel(m_stateA_x_ref);
+    this->objB->ContactableGetStateBlockPosLevel(m_stateB_x_ref);
+
+    // Calculate contact force (CalculateForceTorqueCurrentState gives the same force in this state)
     auto wrench = CalculateForceTorque(-this->norm_dist,                            // overlap (here, always positive)
                                        this->normal,                                // normal contact direction
                                        this->objA->GetContactPointSpeed(this->p1),  // velocity of contact point on objA
@@ -370,13 +444,9 @@ void ChContactSMC::Reset(ChContactable* obj_A,                     // contactabl
     m_force = wrench.force;
     m_torque = wrench.torque;
 
-    // Set up and compute Jacobian matrices.
     // Set up and compute Jacobian matrices, or release them if contact is not stiff (anymore).
     if (static_cast<ChSystemSMC*>(this->container->GetSystem())->IsContactStiff()) {
         CreateJacobians();
-        m_Jac->m_mat = mat;
-        m_Jac->m_p1_loc = this->objA->GetCollisionModelFrame().TransformPointParentToLocal(this->p1);
-        m_Jac->m_p2_loc = this->objB->GetCollisionModelFrame().TransformPointParentToLocal(this->p2);
         CalculateJacobians(mat);
     } else {
         delete m_Jac;
@@ -431,14 +501,14 @@ void ChContactSMC::CalculateQ(const ChState& stateA_x,                   // stat
     // Contactables do not necessarily set all their entries (e.g., no rotational entries for a zero torque)
     Q.setZero();
 
-    // Express contact points in local frames.
-    // We assume that these points remain fixed to their respective contactable objects.
-    ChVector3d p1_loc = this->objA->GetCollisionModelFrame().TransformPointParentToLocal(this->p1);
-    ChVector3d p2_loc = this->objB->GetCollisionModelFrame().TransformPointParentToLocal(this->p2);
+    // Contact points in local frames, assumed to remain fixed to their respective contactable objects
+    const ChVector3d& p1_loc = m_p1_loc;
+    const ChVector3d& p2_loc = m_p2_loc;
 
-    // Express the local points in global frame
-    ChVector3d p1_abs = this->objA->GetContactPoint(p1_loc, stateA_x);
-    ChVector3d p2_abs = this->objB->GetContactPoint(p2_loc, stateB_x);
+    // Displacements of the contact points from their positions when the contact was created
+    ChVector3d d1, d2, d1_app, d2_app;
+    ContactPointDisplacement(this->objA, p1_loc, stateA_x, m_stateA_x_ref, d1, d1_app);
+    ContactPointDisplacement(this->objB, p2_loc, stateB_x, m_stateB_x_ref, d2, d2_app);
 
     // Keep the normal direction of the contact and calculate the penetration depth along it.
     // The direction through the two displaced points cannot be used as the perturbed normal: the contact points of
@@ -447,7 +517,7 @@ void ChContactSMC::CalculateQ(const ChState& stateA_x,                   // stat
     // of the order of the normal force divided by the penetration depth. The change of the penetration depth is
     // correct to first order with the normal held fixed, also for the vertex of a polyhedron or a mesh.
     ChVector3d normal_dir = this->normal;
-    double delta = Vdot(p1_abs - p2_abs, normal_dir);
+    double delta = -this->norm_dist + Vdot(d1 - d2, normal_dir);
 
     // Calculate velocity of contact points (expressed in global frame), with the given state velocities in the current
     // configuration. As for the lever arm below, the change of the point velocity with the configuration (e.g., the
@@ -559,24 +629,33 @@ void ChContactSMC::CalculateJacobians(const ChContactMaterialCompositeSMC& mat) 
     }
 }
 
+ChWrenchd ChContactSMC::CalculateForceTorqueCurrentState(ChVector3d& p1_app, ChVector3d& p2_app) {
+    this->objA->ContactableGetStateBlockPosLevel(m_stateA_x);
+    this->objB->ContactableGetStateBlockPosLevel(m_stateB_x);
+    ChVector3d d1, d2, d1_app, d2_app;
+    ContactPointDisplacement(this->objA, m_p1_loc, m_stateA_x, m_stateA_x_ref, d1, d1_app);
+    ContactPointDisplacement(this->objB, m_p2_loc, m_stateB_x, m_stateB_x_ref, d2, d2_app);
+    double delta = -this->norm_dist + Vdot(d1 - d2, this->normal);
+
+    // Apply the force at the points consistent with the penetration, and use the velocities of these points
+    p1_app = this->p1 + d1_app;
+    p2_app = this->p2 + d2_app;
+    return CalculateForceTorque(delta, this->normal, this->objA->GetContactPointSpeed(p1_app), this->objB->GetContactPointSpeed(p2_app), m_mat);
+}
+
 void ChContactSMC::ContIntLoadResidual_F(ChVectorDynamic<>& R, const double c) {
     ChVector3d force = m_force;
     ChVector3d torque = m_torque;
+    ChVector3d p1_app = this->p1;
+    ChVector3d p2_app = this->p2;
 
-    // With stiff contact, evaluate the force in the current state of the two objects (contact points fixed to the
-    // objects, contact normal held fixed), as for its Jacobian. Integrators that iterate within a step (e.g., HHT or
-    // Euler implicit) then converge to the implicit solution; with the force frozen at its value at the beginning of the
-    // step, the contact would effectively stay explicit, and its damping (not limited for stiff contact) unstable.
-    // At the beginning of the step, this is the force computed when the contact was created.
-    if (m_Jac) {
-        ChState stateA_x(this->objA->GetContactableNumCoordsPosLevel(), NULL);
-        ChState stateB_x(this->objB->GetContactableNumCoordsPosLevel(), NULL);
-        this->objA->ContactableGetStateBlockPosLevel(stateA_x);
-        this->objB->ContactableGetStateBlockPosLevel(stateB_x);
-        ChVector3d p1_abs = this->objA->GetContactPoint(m_Jac->m_p1_loc, stateA_x);
-        ChVector3d p2_abs = this->objB->GetContactPoint(m_Jac->m_p2_loc, stateB_x);
-        double delta = Vdot(p1_abs - p2_abs, this->normal);
-        auto wrench = CalculateForceTorque(delta, this->normal, this->objA->GetContactPointSpeed(p1_abs), this->objB->GetContactPointSpeed(p2_abs), m_Jac->m_mat);
+    // Where needed (see EvaluateForceAtIterate), evaluate the force in the current state of the two objects
+    // (penetration updated with the displacements of the contact points to first order, contact normal held fixed).
+    // At the beginning of the step this is the force computed when the contact was created. Without stiff contact,
+    // the HHT and Newmark iterations converge to the implicit solution as long as the contact is resolved by the step
+    // (e.g., beta * h^2 * k < m for HHT).
+    if (EvaluateForceAtIterate(this->container->GetSystem(), m_Jac != nullptr)) {
+        auto wrench = CalculateForceTorqueCurrentState(p1_app, p2_app);
         force = wrench.force;
         torque = wrench.torque;
     }
@@ -585,10 +664,10 @@ void ChContactSMC::ContIntLoadResidual_F(ChVectorDynamic<>& R, const double c) {
     ChVector3d abs_torque_scaled(torque * c);
 
     if (this->objA->IsContactActive())
-        this->objA->ContactForceLoadResidual_F(-abs_force_scaled, -abs_torque_scaled, this->p1, R);
+        this->objA->ContactForceLoadResidual_F(-abs_force_scaled, -abs_torque_scaled, p1_app, R);
 
     if (this->objB->IsContactActive())
-        this->objB->ContactForceLoadResidual_F(abs_force_scaled, abs_torque_scaled, this->p2, R);
+        this->objB->ContactForceLoadResidual_F(abs_force_scaled, abs_torque_scaled, p2_app, R);
 }
 
 void ChContactSMC::ContInjectKRMmatrices(ChSystemDescriptor& mdescriptor) {
