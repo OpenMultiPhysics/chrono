@@ -30,6 +30,7 @@ set(TESTS
     utest_FEA_implicit_prediction
     utest_FEA_mesh_mass_properties
     utest_FEA_ANCFshell_3423_jacobian
+    utest_FEA_hexa20_patch
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
