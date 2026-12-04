@@ -46,8 +46,10 @@ class CH_MODELS_API mrole_Vehicle : public ChWheeledVehicle {
     virtual double GetMinTurningRadius() const override { return 9.1; }
     virtual double GetMaxSteeringAngle() const override { return 24.66 * CH_DEG_TO_RAD; }
 
+    /// Set the initial angular velocities of the wheels: one value per wheel (left and right of each axle, front to
+    /// back), or 4 values (front-left, front-right, rear-left, rear-right) applied to all front and all rear axles.
     void SetInitWheelAngVel(const std::vector<double>& omega) {
-        assert(omega.size() == 4);
+        assert(omega.size() == 4 || omega.size() == 2 * m_axles.size());
         m_omega = omega;
     }
 
