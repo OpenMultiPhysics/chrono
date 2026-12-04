@@ -244,8 +244,13 @@ void ChBody::IntLoadResidual_F(const unsigned int off,  // offset in R residual
     // add applied torques to 'fb' vector, including gyroscopic torque
     if (!IsUsingGyroTorque())
         R.segment(off + 3, 3) += c * torque.eigen();
-    else
+    else {
+        // The linearly implicit gyroscopic torque depends on the step size: evaluate it with the size of the current
+        // step, which may differ from the one of the last update.
+        if (UsesSingleForceEvaluation(system))
+            ComputeGyro();
         R.segment(off + 3, 3) += c * (torque - gyro).eigen();
+    }
 }
 
 void ChBody::IntLoadResidual_F_applied(const unsigned int off,  // offset in R residual
@@ -356,10 +361,17 @@ void ChBody::VariablesQbLoadSpeed() {
 
 void ChBody::VariablesQbSetSpeed(double step) {
     ChCoordsys<> old_coord_dt = GetCoordsysDt();
+    ChVector3d w_old = GetAngVelLocal();
 
     // from 'qb' vector, sets body speed, and updates auxiliary data
     SetPosDt(variables.State().segment(0, 3));
     SetAngVelLocal(variables.State().segment(3, 3));
+
+    // Store the torque other than the gyroscopic one in this step, J*(w_new - w_old)/h + gyro, for the prediction of the
+    // end-of-step velocity in the next step (see ComputeGyro and IntStateScatterAcceleration). Here, gyro is still the
+    // torque loaded in the step (VariablesFbLoadForces).
+    if (step && UsesSingleForceEvaluation(system))
+        nongyro_torque = variables.GetBodyInertia() * ((GetAngVelLocal() - w_old) / step) + gyro;
 
     // apply limits (if in speed clamping mode) to speeds.
     ClampSpeed();
@@ -1034,6 +1046,7 @@ void ChBody::SaveInternalState(ChCheckpointWriter& writer) const {
 
     writer.Write(GetRotDt());
     writer.Write(GetRotDt2());
+    writer.Write(nongyro_torque);
 }
 
 void ChBody::LoadInternalState(ChCheckpointReader& reader) {
@@ -1044,6 +1057,12 @@ void ChBody::LoadInternalState(ChCheckpointReader& reader) {
     reader.Read(rot_dtdt);
     SetRotDt(rot_dt);
     SetRotDt2(rot_dtdt);
+
+    // Torque used to predict the gyroscopic torque of the next step (not present in older checkpoints)
+    if (!reader.IsAtEnd())
+        reader.Read(nongyro_torque);
+    else
+        nongyro_torque = VNULL;
 }
 
 void ChBody::ArchiveOut(ChArchiveOut& archive_out) {
