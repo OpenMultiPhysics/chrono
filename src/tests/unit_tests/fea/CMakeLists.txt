@@ -27,6 +27,7 @@ set(TESTS
     utest_FEA_bushing_plastic
     utest_FEA_loads_fixed_nodes
     utest_FEA_implicit_prediction
+    utest_FEA_ANCFshell_3423_jacobian
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
