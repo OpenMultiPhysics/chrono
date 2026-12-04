@@ -26,6 +26,7 @@ set(TESTS
     utest_FEA_smc_contact_mesh
     utest_FEA_bushing_plastic
     utest_FEA_loads_fixed_nodes
+    utest_FEA_contact_fixed_nodes
     utest_FEA_implicit_prediction
     utest_FEA_mesh_mass_properties
     utest_FEA_ANCFshell_3423_jacobian
