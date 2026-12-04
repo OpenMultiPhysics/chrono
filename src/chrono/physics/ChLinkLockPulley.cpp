@@ -28,6 +28,7 @@ ChLinkLockPulley::ChLinkLockPulley()
       r2(1),
       phase(0),
       checkphase(false),
+      phase_setup_needed(false),
       a1(0),
       a2(0),
       shaft_dist(0),
@@ -50,6 +51,7 @@ ChLinkLockPulley::ChLinkLockPulley(const ChLinkLockPulley& other) : ChLinkLockLo
     a1 = other.a1;
     a2 = other.a2;
     checkphase = other.checkphase;
+    phase_setup_needed = other.phase_setup_needed;
     r1 = other.r1;
     r2 = other.r2;
     belt_up1 = other.belt_up1;
@@ -80,7 +82,7 @@ ChVector3d ChLinkLockPulley::GetDirShaft1() {
 }
 
 ChVector3d ChLinkLockPulley::GetDirShaft2() {
-    if (m_body1) {
+    if (m_body2) {
         ChFrame<double> absframe = ((ChFrame<double>*)m_body2)->TransformLocalToParent(local_shaft2);
         return absframe.GetRotMat().GetAxisZ();
     } else
@@ -96,7 +98,7 @@ ChVector3d ChLinkLockPulley::GetPosShaft1() {
 }
 
 ChVector3d ChLinkLockPulley::GetPosShaft2() {
-    if (m_body1) {
+    if (m_body2) {
         ChFrame<double> absframe = ((ChFrame<double>*)m_body2)->TransformLocalToParent(local_shaft2);
         return absframe.GetPos();
     } else
@@ -104,8 +106,11 @@ ChVector3d ChLinkLockPulley::GetPosShaft2() {
 }
 
 void ChLinkLockPulley::Update(double time, UpdateFlags update_flags) {
-    if (has_flag(update_flags, UpdateFlags::VISUAL_ASSETS)) {
-
+    // The pulley rotations, the markers and the imposed belt length are updated once per step, at the update of visual
+    // assets. They are also updated at the first update (the markers are not yet externally moved), which may precede
+    // the first step without an update of visual assets.
+    bool markers_placed = (marker1->GetMotionType() == ChMarker::MotionType::EXTERNAL);
+    if (has_flag(update_flags, UpdateFlags::VISUAL_ASSETS) || !markers_placed) {
         ChFrame<double> abs_shaft1 = ((ChFrame<double>*)m_body1)->TransformLocalToParent(local_shaft1);
         ChFrame<double> abs_shaft2 = ((ChFrame<double>*)m_body2)->TransformLocalToParent(local_shaft2);
 
@@ -142,6 +147,12 @@ void ChLinkLockPulley::Update(double time, UpdateFlags update_flags) {
         double m_delta = 0;
         if (checkphase) {
             double realtau = tau;
+
+            if (phase_setup_needed) {
+                // ensures m_delta = 0 at this first update (later updates keep this phase)
+                phase = a1 - (a2 / realtau);
+                phase_setup_needed = false;
+            }
 
             m_delta = a1 - phase - (a2 / realtau);
 
@@ -231,6 +242,8 @@ void ChLinkLockPulley::SaveInternalState(ChCheckpointWriter& writer) const {
     writer.Write(marker1->GetRot());
     writer.Write(marker2->GetPos());
     writer.Write(marker2->GetRot());
+    writer.Write(phase);
+    writer.Write(phase_setup_needed);
 }
 
 void ChLinkLockPulley::LoadInternalState(ChCheckpointReader& reader) {
@@ -256,6 +269,15 @@ void ChLinkLockPulley::LoadInternalState(ChCheckpointReader& reader) {
     reader.Read(rot2);
     marker1->ImposeRelativeTransform(ChFramed(pos1, rot1));
     marker2->ImposeRelativeTransform(ChFramed(pos2, rot2));
+    // The restored markers are placed: keep them until the next update of visual assets, as in the original run
+    marker1->SetMotionType(ChMarker::MotionType::EXTERNAL);
+    marker2->SetMotionType(ChMarker::MotionType::EXTERNAL);
+
+    // Phase (not present in older checkpoints)
+    if (!reader.IsAtEnd()) {
+        reader.Read(phase);
+        reader.Read(phase_setup_needed);
+    }
 }
 
 void ChLinkLockPulley::ArchiveOut(ChArchiveOut& archive_out) {
@@ -269,6 +291,7 @@ void ChLinkLockPulley::ArchiveOut(ChArchiveOut& archive_out) {
     archive_out << CHNVP(tau);
     archive_out << CHNVP(phase);
     archive_out << CHNVP(checkphase);
+    archive_out << CHNVP(phase_setup_needed);
     archive_out << CHNVP(a1);
     archive_out << CHNVP(a2);
     archive_out << CHNVP(r1);
@@ -280,7 +303,7 @@ void ChLinkLockPulley::ArchiveOut(ChArchiveOut& archive_out) {
 /// Method to allow de serialization of transient data from archives.
 void ChLinkLockPulley::ArchiveIn(ChArchiveIn& archive_in) {
     // version number
-    /*int version =*/archive_in.VersionRead<ChLinkLockPulley>();
+    int version = archive_in.VersionRead<ChLinkLockPulley>();
 
     // deserialize parent class
     ChLinkLockLock::ArchiveIn(archive_in);
@@ -289,6 +312,8 @@ void ChLinkLockPulley::ArchiveIn(ChArchiveIn& archive_in) {
     archive_in >> CHNVP(tau);
     archive_in >> CHNVP(phase);
     archive_in >> CHNVP(checkphase);
+    if (version >= 1)
+        archive_in >> CHNVP(phase_setup_needed);
     archive_in >> CHNVP(a1);
     archive_in >> CHNVP(a2);
     archive_in >> CHNVP(r1);

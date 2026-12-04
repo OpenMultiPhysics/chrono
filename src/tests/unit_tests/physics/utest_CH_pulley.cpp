@@ -74,11 +74,9 @@ TEST(ChLinkLockPulley, transmission) {
     pulley->SetRadius2(r2);
     sys.AddLink(pulley);
 
-    // Place the pulley markers (set at updates of visual assets) before the first step
+    // Evaluate the initial total rotations of the pulleys (measured from the interaxis direction)
     sys.Setup();
     sys.Update();
-
-    // total rotations are measured from the interaxis direction
     double rot1_0 = pulley->GetRotation1();
     double rot2_0 = pulley->GetRotation2();
 
@@ -99,4 +97,64 @@ TEST(ChLinkLockPulley, transmission) {
 
     // motor torque balancing the torque on wheel 2 through the belt
     EXPECT_NEAR(std::abs(motor->GetMotorTorque()), T * r1 / r2, 1e-3);
+}
+
+// With SetEnforcePhase(true), the belt length is corrected by the phase error a1 - phase - a2 * r2 / r1 of the total
+// rotations a1, a2 (measured from the interaxis direction). In the configuration below this error is pi/4 for a phase
+// of 0, and the stabilization would drag the belt at the recovery speed. SetPhaseAutomatically() takes the phase from
+// the initial configuration, so the speed ratio is r1 / r2 from the first step.
+TEST(ChLinkLockPulley, phase_automatically) {
+    double r1 = 1.0;  // radius of wheel 1
+    double r2 = 1.5;  // radius of wheel 2
+    double w1 = 6;    // angular speed of wheel 1
+
+    ChSystemNSC sys;
+    sys.SetGravitationalAcceleration(VNULL);
+    sys.SetSolver(chrono_types::make_shared<ChSolverSparseQR>());
+
+    auto ground = chrono_types::make_shared<ChBody>();
+    ground->SetFixed(true);
+    sys.Add(ground);
+
+    auto wheel1 = chrono_types::make_shared<ChBody>();
+    wheel1->SetMass(10);
+    wheel1->SetInertiaXX(ChVector3d(1, 1, 1));
+    wheel1->SetPos(ChVector3d(0, 0, 0));
+    wheel1->SetAngVelParent(ChVector3d(0, 0, w1));
+    sys.Add(wheel1);
+
+    auto wheel2 = chrono_types::make_shared<ChBody>();
+    wheel2->SetMass(10);
+    wheel2->SetInertiaXX(ChVector3d(1, 1, 1));
+    wheel2->SetPos(ChVector3d(0, -5, 0));
+    wheel2->SetAngVelParent(ChVector3d(0, 0, w1 * r1 / r2));
+    sys.Add(wheel2);
+
+    auto motor = chrono_types::make_shared<ChLinkMotorRotationSpeed>();
+    motor->Initialize(wheel1, ground, ChFramed(wheel1->GetPos()));
+    motor->SetSpeedFunction(chrono_types::make_shared<ChFunctionConst>(w1));
+    sys.AddLink(motor);
+
+    auto revolute2 = chrono_types::make_shared<ChLinkLockRevolute>();
+    revolute2->Initialize(wheel2, ground, ChFramed(wheel2->GetPos()));
+    sys.AddLink(revolute2);
+
+    auto pulley = chrono_types::make_shared<ChLinkLockPulley>();
+    pulley->Initialize(wheel1, wheel2, ChFramed());
+    pulley->SetRadius1(r1);
+    pulley->SetRadius2(r2);
+    pulley->SetEnforcePhase(true);
+    pulley->SetPhaseAutomatically();
+    sys.AddLink(pulley);
+
+    // No explicit update before the first step: the markers, the belt length and the phase must be set at the first
+    // update within the step.
+    double time_step = 1e-3;
+    while (sys.GetChTime() < 0.5) {
+        sys.DoStepDynamics(time_step);
+        ASSERT_NEAR(wheel2->GetAngVelParent().z(), w1 * r1 / r2, 1e-4 * w1) << "t = " << sys.GetChTime();
+    }
+
+    // phase taken from the initial configuration: a1 - a2 * r2 / r1 = -pi/2 + pi/2 * 1.5 = pi/4
+    EXPECT_NEAR(pulley->GetPhase(), CH_PI / 4, 1e-9);
 }
