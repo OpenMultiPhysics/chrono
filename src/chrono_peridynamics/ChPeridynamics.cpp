@@ -132,8 +132,7 @@ void ChPeridynamics::Setup() {
     for (unsigned int i = 0; i < vnodes.size(); i++) {
         // Set node offsets in state vectors (based on the offsets of the containing mesh)
         vnodes[i]->NodeSetOffsetPosLevel(GetOffset_x() + n_dofs);
-        // velocity-level offset too (as in ChMesh::Setup): smooth (SMC) contact forces are
-        // loaded at NodeGetOffsetVelLevel() [OpenMultiPhysics fix]
+        // Set the velocity-level offset too, as in ChMesh::Setup: contact forces are loaded at NodeGetOffsetVelLevel()
         vnodes[i]->NodeSetOffsetVelLevel(GetOffset_w() + n_dofs);
 
         // Count the actual degrees of freedom (consider only nodes that are not fixed)
@@ -475,7 +474,7 @@ void ChPeridynamics::IntStateGatherAcceleration(const unsigned int off_a, ChStat
 void ChPeridynamics::IntStateScatterAcceleration(const unsigned int off_a, const ChStateDelta& a) {
     unsigned int local_off = 0;
     for (auto& node : vnodes) {
-        if (node->IsFixed()) {
+        if (!node->IsFixed()) {
             node->NodeIntStateScatterAcceleration(off_a + local_off, a);
             local_off += 3;
         }
@@ -523,7 +522,7 @@ void ChPeridynamics::IntLoadResidual_Mv(const unsigned int off,
 void ChPeridynamics::IntLoadLumpedMass_Md(const unsigned int off, ChVectorDynamic<>& Md, double& err, const double c) {
     unsigned int local_off = 0;
     for (auto& node : vnodes) {
-        if (node->IsFixed()) {
+        if (!node->IsFixed()) {
             node->NodeIntLoadLumpedMass_Md(off + local_off, Md, err, c);
             local_off += 3;
         }

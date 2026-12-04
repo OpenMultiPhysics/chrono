@@ -87,14 +87,15 @@ ChVector3d ChNodePeri::GetContactPointSpeed(const ChVector3d& abs_point) {
 }
 
 ChFrame<> ChNodePeri::GetCollisionModelFrame() {
-    return ChFrame<>(this->pos, QNULL);
+    return ChFrame<>(this->pos, QUNIT);
 }
 
 void ChNodePeri::ContactForceLoadResidual_F(const ChVector3d& F,
                                             const ChVector3d& T,
                                             const ChVector3d& abs_point,
                                             ChVectorDynamic<>& R) {
-    R.segment(NodeGetOffsetVelLevel(), 3) += F.eigen();
+    if (!IsFixed())
+        R.segment(NodeGetOffsetVelLevel(), 3) += F.eigen();
 }
 
 void ChNodePeri::ContactComputeQ(const ChVector3d& F,
@@ -103,7 +104,7 @@ void ChNodePeri::ContactComputeQ(const ChVector3d& F,
                                  const ChState& state_x,
                                  ChVectorDynamic<>& Q,
                                  int offset) {
-    // a node has 3 coordinates: no torque block [OpenMultiPhysics fix]
+    // a node has only 3 translational coordinates: the torque is not used
     Q.segment(offset, 3) = F.eigen();
 }
 

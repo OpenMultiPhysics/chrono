@@ -93,8 +93,8 @@ void ChMatterPeriLinearElastic::ComputeForces() {
     }
 
     // loop on bonds for dilation
-    for (auto& bond : this->bonds) {
-        ChMatterDataPerBondLinearElastic& mbond = bond.second;
+    for (auto it = bonds.begin(); it != bonds.end();) {
+        ChMatterDataPerBondLinearElastic& mbond = it->second;
         if (!mbond.broken) {
             ChVector3d old_vdist = mbond.nodeB->GetX0() - mbond.nodeA->GetX0();
             ChVector3d vdist = mbond.nodeB->GetPos() - mbond.nodeA->GetPos();
@@ -109,9 +109,9 @@ void ChMatterPeriLinearElastic::ComputeForces() {
 
             mnodedataA.theta += (3. / mnodedataA.m) * omega * old_sdist * (sdist - old_sdist) * mbond.nodeB->volume;
             mnodedataB.theta += (3. / mnodedataB.m) * omega * old_sdist * (sdist - old_sdist) * mbond.nodeA->volume;
+            ++it;
         } else {
-            if (mbond.broken)
-                bonds.erase(bond.first);
+            it = bonds.erase(it);
         }
     }
 
