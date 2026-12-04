@@ -22,6 +22,7 @@ SET(TESTS
     utest_CH_smc_iterating_integrator
     utest_CH_pulley
     utest_CH_link_lock_limit
+    utest_CH_link_lock_clearance
     utest_CH_constraint_tuple
     utest_CH_euler_linearized_damping
     utest_CH_gyroscopic_torque
