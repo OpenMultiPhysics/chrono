@@ -13,9 +13,13 @@
 // =============================================================================
 
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cmath>
 #include <limits>
+#include <map>
+#include <set>
+#include <tuple>
 
 #include "chrono/multicore_math/thrust.h"
 
@@ -366,6 +370,170 @@ void ChNarrowphase::DispatchHybridMPR() {
 
 // -----------------------------------------------------------------------------
 
+// Lexicographic order of points
+static bool LexLess(const real3& a, const real3& b) {
+    return std::tie(a.x, a.y, a.z) < std::tie(b.x, b.y, b.z);
+}
+
+// Feature (vertex or edge) of a triangle with vertices V at the point P, if any. P is at a vertex or an edge if, in the
+// plane of the triangle, it is within a small relative distance from it (or outside the triangle beyond it). Returns 1
+// for a vertex (F[0]), 2 for an edge (F[0], F[1], in lexicographic order) and 0 for the interior of the face.
+
+static int TriangleFeature(const real3* V, const real3& P, real3 F[2]) {
+    const real tol = real(1e-6);  // tolerance on the barycentric coordinates
+
+    // Barycentric coordinates of the projection of P onto the plane of the triangle
+    real3 e1 = V[1] - V[0];
+    real3 e2 = V[2] - V[0];
+    real3 d = P - V[0];
+    real d11 = Dot(e1, e1);
+    real d12 = Dot(e1, e2);
+    real d22 = Dot(e2, e2);
+    real det = d11 * d22 - d12 * d12;
+    if (det <= tol * d11 * d22)  // degenerate triangle
+        return 0;
+    real w[3];
+    w[1] = (d22 * Dot(d, e1) - d12 * Dot(d, e2)) / det;
+    w[2] = (d11 * Dot(d, e2) - d12 * Dot(d, e1)) / det;
+    w[0] = 1 - w[1] - w[2];
+
+    // The feature consists of the vertices not on the opposite edge
+    int n = 0;
+    for (int i = 0; i < 3; i++) {
+        if (w[i] > tol) {
+            if (n == 2)
+                return 0;  // interior of the face
+            F[n++] = V[i];
+        }
+    }
+    if (n == 2 && LexLess(F[1], F[0]))
+        std::swap(F[0], F[1]);
+    return n;
+}
+
+// Check whether the vertex or edge contact of triangle 'tri' is covered by the face contact of one of the triangles in
+// the given range (which share that vertex or edge): this is the case if 'tri' does not rise above the plane of that
+// face, on the side of its outward normal (the side of the sphere), so that the face contact is at least as deep.
+template <typename Range>
+static bool CoveredByFace(const shape_container& sd, const Range& faces, int tri) {
+    const real3* V = &sd.triangle_global[sd.start_rigid[tri]];
+    for (auto it = faces.first; it != faces.second; ++it) {
+        const real3* F = &sd.triangle_global[sd.start_rigid[it->second]];
+        real3 n = triangle_normal(F[0], F[1], F[2]);
+        real tol = real(1e-6) * Length(F[1] - F[0]);
+        if (Dot(V[0] - F[0], n) <= tol && Dot(V[1] - F[0], n) <= tol && Dot(V[2] - F[0], n) <= tol)
+            return true;
+    }
+    return false;
+}
+
+// Remove repeated contacts of a sphere with a triangle mesh.
+// A triangle mesh is split into independent triangles, and each triangle in contact with a sphere reports its closest
+// point. A sphere touching a mesh vertex or edge is therefore reported once by each triangle sharing it, and a sphere
+// near a vertex or edge, in contact with the face of one triangle, also by the neighbors that share that vertex or edge.
+// These contacts are at the same point of the mesh surface or are not deeper than the face contact, so only one
+// contact is kept per vertex or edge, and none if one of the triangles sharing it has a contact in its face interior
+// and the reporting triangle lies on the far side of that face (flat or convex fold). In a concave fold, the vertex or
+// edge contact of the rising neighbor is a separate contact and is kept.
+// The vertices and edges of a mesh are identified by their coordinates, which are identical in all triangles sharing
+// them. Contacts of other shape types (computed by MPR) are not affected.
+static void RemoveDuplicateMeshContacts(ChCollisionData& cd_data) {
+    const auto& sd = cd_data.shape_data;
+    if (sd.triangle_rigid.empty() || cd_data.num_rigid_contacts == 0)
+        return;
+
+    // Feature key: body of the mesh, other shape, feature vertices (the first one repeated for a vertex)
+    typedef std::tuple<uint, int, std::array<real, 6>> FeatureKey;
+    auto key = [](uint body, int other, const real3& F0, const real3& F1) { return FeatureKey(body, other, std::array<real, 6>{F0.x, F0.y, F0.z, F1.x, F1.y, F1.z}); };
+
+    struct MeshContact {
+        uint index;  // contact index
+        int tri;     // triangle shape
+        int other;   // other shape
+        int n;       // feature: 0 face, 1 vertex, 2 edge
+        real3 F[2];  // feature vertices
+    };
+    std::vector<MeshContact> mesh_contacts;
+    std::multimap<FeatureKey, int> covered;  // vertices and edges of triangles with a contact in their face interior
+
+    for (uint i = 0; i < cd_data.num_rigid_contacts; i++) {
+        long long p = cd_data.contact_shapeIDs[i];
+        int s1 = int(p >> 32);
+        int s2 = int(p & 0xffffffff);
+        MeshContact c;
+        real3 P;
+        if (sd.typ_rigid[s1] == ChCollisionShape::Type::TRIANGLE && sd.typ_rigid[s2] == ChCollisionShape::Type::SPHERE) {
+            c.tri = s1;
+            c.other = s2;
+            P = cd_data.cpta_rigid_rigid[i];
+        } else if (sd.typ_rigid[s2] == ChCollisionShape::Type::TRIANGLE && sd.typ_rigid[s1] == ChCollisionShape::Type::SPHERE) {
+            c.tri = s2;
+            c.other = s1;
+            P = cd_data.cptb_rigid_rigid[i];
+        } else {
+            continue;
+        }
+        const real3* V = &sd.triangle_global[sd.start_rigid[c.tri]];
+        c.index = i;
+        c.n = TriangleFeature(V, P, c.F);
+        if (c.n == 0) {
+            uint body = sd.id_rigid[c.tri];
+            for (int k = 0; k < 3; k++) {
+                const real3& A = V[k];
+                const real3& B = V[(k + 1) % 3];
+                covered.insert({key(body, c.other, A, A), c.tri});
+                covered.insert({LexLess(A, B) ? key(body, c.other, A, B) : key(body, c.other, B, A), c.tri});
+            }
+        }
+        mesh_contacts.push_back(c);
+    }
+
+    // Keep the first contact of each vertex or edge, unless the vertex or edge is covered by a face contact
+    std::vector<char> remove(cd_data.num_rigid_contacts, 0);
+    std::map<FeatureKey, int> claimed;  // vertices and edges in contact, with the triangle that reported them first
+    bool found = false;
+    for (const auto& c : mesh_contacts) {
+        if (c.n == 0)
+            continue;
+        auto k = key(sd.id_rigid[c.tri], c.other, c.F[0], c.n == 1 ? c.F[0] : c.F[1]);
+        if (CoveredByFace(sd, covered.equal_range(k), c.tri)) {
+            remove[c.index] = 1;
+            found = true;
+            continue;
+        }
+        auto result = claimed.insert({k, c.tri});
+        if (!result.second && result.first->second != c.tri) {
+            remove[c.index] = 1;
+            found = true;
+        }
+    }
+    if (!found)
+        return;
+
+    // Compact the contact lists
+    uint n = 0;
+    for (uint i = 0; i < cd_data.num_rigid_contacts; i++) {
+        if (remove[i])
+            continue;
+        cd_data.norm_rigid_rigid[n] = cd_data.norm_rigid_rigid[i];
+        cd_data.cpta_rigid_rigid[n] = cd_data.cpta_rigid_rigid[i];
+        cd_data.cptb_rigid_rigid[n] = cd_data.cptb_rigid_rigid[i];
+        cd_data.dpth_rigid_rigid[n] = cd_data.dpth_rigid_rigid[i];
+        cd_data.erad_rigid_rigid[n] = cd_data.erad_rigid_rigid[i];
+        cd_data.bids_rigid_rigid[n] = cd_data.bids_rigid_rigid[i];
+        cd_data.contact_shapeIDs[n] = cd_data.contact_shapeIDs[i];
+        n++;
+    }
+    cd_data.num_rigid_contacts = n;
+    cd_data.norm_rigid_rigid.resize(n);
+    cd_data.cpta_rigid_rigid.resize(n);
+    cd_data.cptb_rigid_rigid.resize(n);
+    cd_data.dpth_rigid_rigid.resize(n);
+    cd_data.erad_rigid_rigid.resize(n);
+    cd_data.bids_rigid_rigid.resize(n);
+    cd_data.contact_shapeIDs.resize(n);
+}
+
 void ChNarrowphase::ProcessRigidRigid() {
     std::vector<real3>& norm_data = cd_data->norm_rigid_rigid;
     std::vector<real3>& cpta_data = cd_data->cpta_rigid_rigid;
@@ -427,6 +595,10 @@ void ChNarrowphase::ProcessRigidRigid() {
     erad_data.resize(num_rigid_contacts);
     bids_data.resize(num_rigid_contacts);
     contact_shapeIDs.resize(num_rigid_contacts);
+
+    // Keep one contact per vertex or edge of a triangle mesh (sphere-triangle contacts of the analytical algorithm)
+    if (algorithm != Algorithm::MPR)
+        RemoveDuplicateMeshContacts(*cd_data);
 }
 
 // -----------------------------------------------------------------------------
