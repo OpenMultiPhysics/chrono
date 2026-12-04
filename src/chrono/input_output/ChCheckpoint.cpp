@@ -105,6 +105,16 @@ std::string ChCheckpoint::GetTypeAsString(Type type) {
     return "";
 }
 
+void ChCheckpoint::ReadStream(std::istream& is) {
+    std::cerr << "Error: stream input not supported by this checkpoint format" << std::endl;
+    throw std::runtime_error("Stream input not supported by this checkpoint format");
+}
+
+void ChCheckpoint::WriteStream(std::ostream& os) {
+    std::cerr << "Error: stream output not supported by this checkpoint format" << std::endl;
+    throw std::runtime_error("Stream output not supported by this checkpoint format");
+}
+
 void ChCheckpoint::CheckIfSystemType() const {
     if (m_type != Type::SYSTEM) {
         std::cerr << "Error: Invalid function call; not a SYSTEM checkpoint" << std::endl;

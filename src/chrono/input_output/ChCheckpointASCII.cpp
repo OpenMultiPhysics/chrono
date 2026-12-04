@@ -18,6 +18,7 @@
 
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <set>
 #include <typeinfo>
@@ -35,7 +36,6 @@
 
 #include "chrono/input_output/ChCheckpointASCII.h"
 
-using std::cout;
 using std::cerr;
 using std::endl;
 
@@ -119,28 +119,33 @@ void ChCheckpointASCII::Initialize() {}
 
 void ChCheckpointASCII::WriteFile(const std::string& filename) {
     std::ofstream ofile(filename);
-    ofile << GetTypeAsString(m_type) << endl;
-    ofile << std::setprecision(std::numeric_limits<double>::max_digits10) << m_time << endl;
-    ofile << m_np << " " << m_nv << endl;
-    ofile << m_csv.Stream().str();
+    WriteStream(ofile);
     ofile.close();
 }
 
 void ChCheckpointASCII::ReadFile(const std::string& filename) {
-    std::ifstream ifile;
-
-    try {
-        ifile.exceptions(std::ios::failbit | std::ios::badbit | std::ios::eofbit);
-        ifile.open(filename);
-    } catch (const std::exception&) {
+    std::ifstream ifile(filename);
+    if (!ifile.is_open()) {
         cerr << "Error: Cannot open ASCII checkpoint file " << filename << endl;
         throw std::invalid_argument("Cannot open ASCII checkpoint file");
     }
+    ReadStream(ifile);
+}
 
+void ChCheckpointASCII::WriteStream(std::ostream& os) {
+    auto precision = os.precision(std::numeric_limits<double>::max_digits10);
+    os << GetTypeAsString(m_type) << endl;
+    os << m_time << endl;
+    os << m_np << " " << m_nv << endl;
+    os << m_csv.Stream().str();
+    os.precision(precision);
+}
+
+void ChCheckpointASCII::ReadStream(std::istream& is) {
     std::string line;
 
     // Load checkpoint type
-    std::getline(ifile, line);
+    std::getline(is, line);
     {
         std::string type;
 
@@ -151,28 +156,35 @@ void ChCheckpointASCII::ReadFile(const std::string& filename) {
             cerr << "Error: incorrect checkpoint file type" << endl;
             throw std::runtime_error("Incorrect checkpoint file type");
         }
-        cout << "Open file " << filename << " with " << type << " checkpoint." << endl;
     }
 
     // Load checkpoint time
-    std::getline(ifile, line);
+    if (!std::getline(is, line)) {
+        cerr << "Error: truncated checkpoint header" << endl;
+        throw std::runtime_error("Truncated checkpoint header");
+    }
     {
         std::istringstream iss(line);
         iss >> m_time;
     }
 
     // Load number of states
-    std::getline(ifile, line);
+    if (!std::getline(is, line)) {
+        cerr << "Error: truncated checkpoint header" << endl;
+        throw std::runtime_error("Truncated checkpoint header");
+    }
     {
         std::istringstream iss(line);
         iss >> m_np >> m_nv;
     }
 
-    // Load the remainder lines in the ChWriterCSV object
-    auto str = ifile.rdbuf();
+    // Load the remainder lines in the ChWriterCSV object, replacing any data already in this checkpoint
+    std::string str((std::istreambuf_iterator<char>(is)), std::istreambuf_iterator<char>());
+    m_csv.Stream().str("");
+    m_csv.Stream().clear();
     m_csv.Stream() << str;
 
-    // Flag the checkpint as loaded from file
+    // Flag the checkpoint as loaded
     m_file_read = true;
     m_istream = std::istringstream(m_csv.Stream().str());
 }

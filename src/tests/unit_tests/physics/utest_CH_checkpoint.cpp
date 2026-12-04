@@ -24,12 +24,16 @@
 //   derivatives of bodies), for an ANCF beam and for a pendulum on a revolute joint with a cable clamped to it
 // - SYSTEM and COMPONENT checkpoints of a gear pair and a pulley with enforced phase, turned over several turns
 // - loading a checkpoint into a different system fails
+// - SYSTEM checkpoint written to and read from a string stream, identical to the file, read without console output
+// - repeated rollback of a system to a checkpoint kept in a string stream, reusing the same stream at every step
 //
 // =============================================================================
 
 #include <cmath>
 #include <fstream>
 #include <functional>
+#include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -715,4 +719,115 @@ TEST(ChCheckpoint, mismatched_system) {
     ChCheckpointASCII cp(ChCheckpoint::Type::SYSTEM);
     cp.ReadFile(out_dir + "mismatch.txt");
     EXPECT_THROW(cp.Load(&sys), std::exception);
+}
+
+TEST(ChCheckpoint, stream_matches_file) {
+    ASSERT_TRUE(CreateOutputDirectory(std::filesystem::path(out_dir)));
+    const std::string filename = out_dir + "springs_stream.txt";
+
+    ChSystemSMC sys1, sys2, sys3;
+    Configure(sys1);
+    BuildSpringsAndMotor(sys1);
+    Configure(sys2);
+    BuildSpringsAndMotor(sys2);
+    Configure(sys3);
+    BuildSpringsAndMotor(sys3);
+
+    for (int i = 0; i < 500; i++)
+        sys1.DoStepDynamics(1e-3);
+    double time = sys1.GetChTime();
+    std::stringstream stream;
+    {
+        ChCheckpointASCII cp(ChCheckpoint::Type::SYSTEM);
+        cp.Save(&sys1);
+        cp.WriteFile(filename);
+        cp.WriteStream(stream);
+    }
+    for (int i = 0; i < 500; i++)
+        sys1.DoStepDynamics(1e-3);
+
+    // The stream holds the same data as the file
+    std::ifstream ifile(filename);
+    std::stringstream file_data;
+    file_data << ifile.rdbuf();
+    EXPECT_EQ(stream.str(), file_data.str());
+
+    // Reading a checkpoint, from a stream or from a file, writes nothing to the standard output
+    std::ostringstream console;
+    auto cout_buf = std::cout.rdbuf(console.rdbuf());
+    ChCheckpointASCII cp2(ChCheckpoint::Type::SYSTEM);
+    cp2.ReadStream(stream);
+    ChCheckpointASCII cp3(ChCheckpoint::Type::SYSTEM);
+    cp3.ReadFile(filename);
+    std::cout.rdbuf(cout_buf);
+    EXPECT_TRUE(console.str().empty());
+
+    cp2.Load(&sys2);
+    cp3.Load(&sys3);
+    EXPECT_EQ(sys2.GetChTime(), time);
+    EXPECT_EQ(sys3.GetChTime(), time);
+    for (int i = 0; i < 500; i++) {
+        sys2.DoStepDynamics(1e-3);
+        sys3.DoStepDynamics(1e-3);
+    }
+
+    EXPECT_EQ(StateDiff(sys1, sys2), 0);
+    EXPECT_EQ(StateDiff(sys1, sys3), 0);
+}
+
+TEST(ChCheckpoint, stream_repeated_rollback) {
+    const double step = 1e-3;
+    const int num_steps = 200;
+    const int num_iterations = 3;
+    const double g = 9.8;
+
+    // Model of BuildSpringsAndMotor, plus a free body falling under gravity
+    auto build = [](ChSystem& sys) {
+        Configure(sys);
+        BuildSpringsAndMotor(sys);
+        auto body = chrono_types::make_shared<ChBody>();
+        body->SetPos(ChVector3d(2, 0, 0));
+        sys.Add(body);
+        return body;
+    };
+
+    ChSystemSMC sys_ref, sys;
+    build(sys_ref);
+    auto body = build(sys);
+
+    // At each step, save the state of sys to the same stream, then take the step several times, each time from the
+    // saved state (as in iterative coupling with other solvers). The result must be that of a single step.
+    std::stringstream stream;
+    for (int i = 0; i < num_steps; i++) {
+        sys_ref.DoStepDynamics(step);
+
+        stream.str("");
+        stream.clear();
+        {
+            ChCheckpointASCII cp(ChCheckpoint::Type::SYSTEM);
+            cp.Save(&sys);
+            cp.WriteStream(stream);
+        }
+        for (int k = 0; k < num_iterations; k++) {
+            if (k > 0) {
+                stream.clear();
+                stream.seekg(0);
+                ChCheckpointASCII cp(ChCheckpoint::Type::SYSTEM);
+                cp.ReadStream(stream);
+                cp.Load(&sys);
+            }
+            sys.DoStepDynamics(step);
+        }
+    }
+
+    EXPECT_EQ(sys.GetChTime(), sys_ref.GetChTime());
+    EXPECT_NEAR(sys.GetChTime(), num_steps * step, 1e-12);
+    EXPECT_GT(std::abs(RSDAAngle(sys)), 0.1);
+    EXPECT_EQ(RSDAAngle(sys), RSDAAngle(sys_ref));
+    EXPECT_EQ(StateDiff(sys, sys_ref), 0);
+
+    // Free fall with the linearized implicit Euler integrator: v_n = -g n h, y_n = -g h^2 n (n + 1) / 2
+    double n = num_steps;
+    EXPECT_NEAR(body->GetPosDt().y(), -g * n * step, 1e-12);
+    EXPECT_NEAR(body->GetPos().y(), -g * step * step * n * (n + 1) / 2, 1e-12);
 }
