@@ -14,10 +14,8 @@
 #define CH_CONTACT_CONTAINER_SMC_H
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <list>
-#include <set>
 
 #include "chrono/physics/ChContactContainer.h"
 #include "chrono/physics/ChContactSMC.h"
@@ -113,14 +111,6 @@ class ChApi ChContactContainerSMC : public ChContactContainer {
 
   private:
     void InsertContact(const ChCollisionInfo& cinfo, const ChContactMaterialCompositeSMC& cmat);
-
-    /// Return true if the contact is at a mesh vertex or edge already in contact with the same shape.
-    /// Each triangle of a connected mesh (e.g., an FEA contact surface) reports its own closest point, so a vertex or an
-    /// edge in contact is reported once by each triangle sharing it. Only the first of these contacts is kept, so that
-    /// the penalty force of a vertex or edge does not scale with the number of triangles sharing it.
-    bool IsDuplicateMeshContact(const ChCollisionInfo& cinfo);
-
-    std::set<std::array<const void*, 4>> mesh_features;  ///< mesh vertices and edges in contact in the current step
 };
 
 CH_CLASS_VERSION(ChContactContainerSMC, 0)

@@ -24,6 +24,7 @@ set(TESTS
     utest_FEA_shellBST
     utest_FEA_smc_contact_energy
     utest_FEA_smc_contact_mesh
+    utest_FEA_contact_mesh_vertex
     utest_FEA_bushing_plastic
     utest_FEA_loads_fixed_nodes
     utest_FEA_contact_fixed_nodes
