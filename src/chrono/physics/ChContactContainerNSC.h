@@ -39,7 +39,7 @@ class ChApi ChContactContainerNSC : public ChContactContainer {
     virtual unsigned int GetNumContacts() const override { return n_added + n_added_rolling; }
 
     /// Number of sliding (3-constraint) contacts; they precede the rolling (6-constraint) contacts in the
-    /// state vectors. [OpenMultiPhysics]
+    /// state vectors.
     unsigned int GetNumContactsSliding() const { return n_added; }
 
     /// Remove (delete) all contained contact data.

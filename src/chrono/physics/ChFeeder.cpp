@@ -85,7 +85,7 @@ void ChFeeder::IntLoadConstraint_Ct(const unsigned int off, ChVectorDynamic<>& Q
             ChFeeder* myfeeder;
             ChVectorDynamic<>* Qc;
             double c;
-            // [OpenMultiPhysics fix] state offset of the contacts: the container's offset plus a running
+            // State offset of the contacts: the container's offset plus a running
             // count in the container's own order (sliding contacts with 3 rows first, then rolling ones with
             // 6), instead of the solver-descriptor offset, which is stale here and only equals the state
             // offset when no other constraints precede the contacts
@@ -144,7 +144,7 @@ void ChFeeder::IntLoadConstraint_Ct(const unsigned int off, ChVectorDynamic<>& Q
                     contact_Ct.x() = 0;
 
                     // Write the Ct term in the Qc vector, as required by IntLoadConstraint_Ct
-                    // added to (not overwriting) the C/h terms already loaded in Qc [OpenMultiPhysics fix]
+                    // added to (not overwriting) the C/h terms already loaded in Qc
                     unsigned int so = base + (k < n_sliding ? 3 * k : 3 * n_sliding + 6 * (k - n_sliding));
                     (*Qc)(so) += contact_Ct.x() * c;      // Ct =dC/dt term, N normal direction (
                     (*Qc)(so + 1) += contact_Ct.y() * c;  // Ct =dC/dt term, Tu direction
