@@ -31,6 +31,7 @@ set(TESTS
     utest_FEA_mesh_mass_properties
     utest_FEA_ANCFshell_3423_jacobian
     utest_FEA_tetra_poisson_transient
+    utest_FEA_tetra_poisson_dielectric
     utest_FEA_hexa20_patch
 )
 
