@@ -20,6 +20,7 @@ SET(TESTS
     utest_CH_smc_restitution
     utest_CH_smc_stiff_contact
     utest_CH_pulley
+    utest_CH_constraint_tuple
     utest_CH_euler_linearized_damping
     utest_CH_gyroscopic_torque
     utest_CH_newton_velocity_constraints
