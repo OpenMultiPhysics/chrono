@@ -147,6 +147,7 @@ static ChVector3d RollingSpinningTorque(const ChSystemSMC& sys,
                                         const ChContactMaterialCompositeSMC& mat,
                                         double forceN,
                                         double eff_radius,
+                                        double eff_mass,
                                         ChContactable* objA,
                                         ChContactable* objB) {
     ChVector3d torque = VNULL;
@@ -155,15 +156,29 @@ static ChVector3d RollingSpinningTorque(const ChSystemSMC& sys,
 
     double w_ref = sys.GetSlipVelocityThreshold() / eff_radius;
 
+    // Below w_ref the torque acts as a rotational damper with coefficient mu * |Fn| / w_ref. When the contact is not
+    // stiff, this damper is explicit and must not reverse the relative angular velocity in one step, which requires a
+    // coefficient below I / dT for a rotational inertia I. The inertia is estimated as eff_mass * eff_radius^2 / 4 (a
+    // sphere of radius eff_radius has 2/5 of eff_mass * eff_radius^2 about its center and 7/5 about the contact point).
+    // Otherwise the torque reverses its sign in every step and, through the tangential force, the body creeps.
+    double w_ref_roll = w_ref;
+    double w_ref_spin = w_ref;
+    if (!sys.IsContactStiff()) {
+        double dT = sys.GetStep();
+        double inertia = eff_mass * eff_radius * eff_radius / 4;
+        w_ref_roll = std::max(w_ref, mat.muRoll_eff * std::abs(forceN) * dT / inertia);
+        w_ref_spin = std::max(w_ref, mat.muSpin_eff * std::abs(forceN) * dT / inertia);
+    }
+
     ChVector3d w = ContactableAngVel(objB) - ContactableAngVel(objA);
     double w_s = w.Dot(normal_dir);
     ChVector3d w_r = w - w_s * normal_dir;
     double w_r_mag = w_r.Length();
 
     if (mat.muRoll_eff > 0 && w_r_mag > 0)
-        torque -= (mat.muRoll_eff * std::abs(forceN) / std::max(w_r_mag, w_ref)) * w_r;
+        torque -= (mat.muRoll_eff * std::abs(forceN) / std::max(w_r_mag, w_ref_roll)) * w_r;
     if (mat.muSpin_eff > 0 && w_s != 0)
-        torque -= (mat.muSpin_eff * std::abs(forceN) * w_s / std::max(std::abs(w_s), w_ref)) * normal_dir;
+        torque -= (mat.muSpin_eff * std::abs(forceN) * w_s / std::max(std::abs(w_s), w_ref_spin)) * normal_dir;
 
     return torque;
 }
@@ -328,7 +343,7 @@ ChWrenchd ChDefaultContactForceTorqueSMC::CalculateForceTorque(
                 if (relvel_t_mag >= sys.GetSlipVelocityThreshold())
                     force -= (forceT / relvel_t_mag) * relvel_t;
 
-                ChVector3d torque = RollingSpinningTorque(sys, normal_dir, mat, forceN, eff_radius, objA, objB);
+                ChVector3d torque = RollingSpinningTorque(sys, normal_dir, mat, forceN, eff_radius, eff_mass, objA, objB);
 
                 return {force, torque};
             }
@@ -360,6 +375,15 @@ ChWrenchd ChDefaultContactForceTorqueSMC::CalculateForceTorque(
     double forceN = kn * delta - gn * relvel_n_mag;
     double forceT = kt * delta_t + gt * relvel_t_mag;
 
+    // Limit the tangential force in the same way. With the tangential displacement delta_t = v_t * dT, the tangential
+    // force is a viscous force with coefficient kt * dT + gt, which is explicit in v_t: a contact point with effective
+    // mass m_c is stable for (kt * dT + gt) * dT < 2 * m_c and does not reverse its slip velocity for half of that. The
+    // tangential effective mass is smaller than the body mass when the contact force also turns the body (2/7 of it for
+    // a rolling sphere). Without the limit, a stiff contact at a large step reverses the slip velocity in every step,
+    // and a sliding or rolling body never comes to rest (period-2 oscillation bounded by the Coulomb force).
+    if (!sys.IsContactStiff() && relvel_t_mag > 0)
+        forceT = std::min(forceT, eff_mass / (4 * dT) * relvel_t_mag);
+
     // If the resulting normal contact force is negative, the two shapes are moving
     // away from each other so fast that no contact force is generated.
     if (forceN < 0) {
@@ -390,7 +414,7 @@ ChWrenchd ChDefaultContactForceTorqueSMC::CalculateForceTorque(
         force -= (forceT / relvel_t_mag) * relvel_t;
 
     // Rolling and spinning resistance
-    ChVector3d torque = RollingSpinningTorque(sys, normal_dir, mat, forceN, eff_radius, objA, objB);
+    ChVector3d torque = RollingSpinningTorque(sys, normal_dir, mat, forceN, eff_radius, eff_mass, objA, objB);
 
     return {force, torque};
 }

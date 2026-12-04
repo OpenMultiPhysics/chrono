@@ -8,6 +8,7 @@ set(TESTS
     utest_SMC_stacking
     utest_SMC_stiff_rolling
     utest_SMC_sphere_sphere
+    utest_SMC_tangential_damping
 )
 
 set(UTILS
