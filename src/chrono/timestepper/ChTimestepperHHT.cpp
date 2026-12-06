@@ -68,6 +68,7 @@ void ChTimestepperHHT::ResetStep() {
 }
 
 void ChTimestepperHHT::AcceptStep() {
+    a_vel = (Vnew - V) * (1 / h);
     X = Xnew;
     V = Vnew;
     A = Anew;
@@ -105,6 +106,7 @@ void ChTimestepperHHT::PrepareStep() {
     ChVectorDynamic<> R_pred = Rold * (h * gamma);
     integrable->LoadResidual_Mv(R_pred, v0, 1 / (1 + alpha));  // R = 1/(1+alpha)*M*v0 + h*gamma*Rold
     PredictVelocity(integrable, X + dx0, V, T + h, R_pred, h * gamma, h * beta / gamma, 1 / (1 + alpha), -h * gamma, -h * h * beta, Vnew);
+    R_pred_nrm = R_pred.norm() / (h * gamma);
     Anew = (Vnew - v0) * (1.0 / (h * gamma));
     Xnew = X + V * h + A * (h * h * (0.5 - beta)) + Anew * (h * h * beta);
 
@@ -150,6 +152,24 @@ void ChTimestepperHHT::Increment() {
         1 / (beta * h * h),         //  Qc= 1/(beta*h^2)*C  for most constraints 
         1 / (gamma * h),            //  Qc= 1/(gamma*h)*C   for constraints at velocity level
         Qc_do_clamp, Qc_clamping);  //  (Qc sign will be flipped later in StateSolveCorrection)
+
+    // With modified Newton, refresh an out-of-date Jacobian already on the first iteration if the prediction
+    // increased the dynamics residual (accounting for the predicted constraint reactions discarded at start).
+    if (R_pred_nrm >= 0) {
+        if (!call_setup && jacobian_update_method != JacobianUpdate::NEVER && !(R.norm() < abstolS && Qc_scale * Qc.norm() < abstolS)) {
+            double R_chk_nrm;
+            if (Dl_pred.size() > 0) {
+                ChVectorDynamic<> R_chk = R;
+                integrable->LoadResidual_CqL(R_chk, Dl_pred, 1.0 / (h * gamma));
+                R_chk_nrm = R_chk.norm();
+            } else {
+                R_chk_nrm = R.norm();
+            }
+            if (R_chk_nrm > std::max(R_pred_nrm, abstolS))
+                call_setup = true;
+        }
+        R_pred_nrm = -1.0;
+    }
 
     // Solve linear system
     integrable->StateSolveCorrection(Ds, Dl, R, Qc,

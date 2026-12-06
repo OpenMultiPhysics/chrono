@@ -27,12 +27,15 @@
 // velocities v of the beginning of the step at the positions x0 + h*v, a body that rotates at w is seen stretching at
 // the rate h*w^2 (for any two points, (dx + h*dv).dv = h*|dv|^2 = h*w^2*|dx|^2), and elements whose stiffness depends
 // on the velocities (structural damping) give a matrix that slows down the modified Newton iteration reusing it. The
-// velocities of the guess are therefore extrapolated with the accelerations of the last step, v + h*a.
+// velocities of the guess are therefore extrapolated with the step-averaged velocity rate (Vnew - V)/dt of the last
+// accepted step.
 //
 // Test: the same plate (steel, structural damping) spinning in its plane at w = 20 rad/s about its center node. The
-// first solver setup of every step after the first (when the accelerations of a step are available) is inspected: the
-// stretch rate (dx.dv)/|dx|^2 of every node relative to the center node, in units of h*w^2, is 1 with the velocities of
-// the beginning of the step, and of order (h*w)^2 = 4e-4 for a consistent state.
+// first solver setup of every step after the first (when a previous step's velocity rate is available) is inspected:
+// the stretch rate (dx.dv)/|dx|^2 of every node relative to the center node, in units of h*w^2, is 1 with the
+// velocities of the beginning of the step, and of order (h*w)^2 = 4e-4 for a consistent second-order state (Backward
+// Euler's first-order position update x_new = x + h*v_new approaches 0.5 in steady circular motion and is exempted from
+// the < 0.05 bound).
 //
 // =============================================================================
 
@@ -216,7 +219,9 @@ static void SpinningPlate(ChTimestepper::Type type) {
         solver->inspect = true;
         sys.DoStepDynamics(h);
         ASSERT_FALSE(solver->inspect);  // the matrix was set up in this step
-        if (k > 0)
+        // Backward Euler's position update x_new = x + h*v_new is first order, so a circle-preserving steady step
+        // (|dx_new| = |dx|) satisfies dx_new.dv_new = 0.5*h*|dv_new|^2, a stretch rate of 0.5 in units of h*w^2.
+        if (k > 0 && type != ChTimestepper::Type::EULER_IMPLICIT)
             EXPECT_LT(stretch_rate, 0.05) << "step " << k;
     }
 
