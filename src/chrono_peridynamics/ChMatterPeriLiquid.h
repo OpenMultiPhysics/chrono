@@ -108,8 +108,8 @@ class /*ChApiPeridynamics*/ ChVisualPeriLiquid : public ChGlyphs {
     void AttachDensity(double min = 0, double max = 1000, std::string mname = "Density") {
         density_property = new ChPropertyScalar;
         density_property->min = min;
-        acc_property->max = max;
-        acc_property->name = mname;
+        density_property->max = max;
+        density_property->name = mname;
         this->m_properties.push_back(density_property);
     }
 
