@@ -174,19 +174,31 @@ void ChExternalDynamicsDAE::IntStateScatter(const unsigned int off_x,  // offset
 }
 
 void ChExternalDynamicsDAE::IntStateGatherAcceleration(const unsigned int off_a, ChStateDelta& a) {
+    if (!IsActive())
+        return;
+
     a.segment(off_a, m_nyd) = m_ydd;
 }
 
 void ChExternalDynamicsDAE::IntStateScatterAcceleration(const unsigned int off_a, const ChStateDelta& a) {
+    if (!IsActive())
+        return;
+
     m_ydd = a.segment(off_a, m_nyd);
 }
 
 void ChExternalDynamicsDAE::IntStateGatherReactions(const unsigned int off_L, ChVectorDynamic<>& L) {
+    if (!IsActive())
+        return;
+
     for (unsigned int i = 0; i < m_nc; i++)
         L(off_L + i) = m_multipliers[i];
 }
 
 void ChExternalDynamicsDAE::IntStateScatterReactions(const unsigned int off_L, const ChVectorDynamic<>& L) {
+    if (!IsActive())
+        return;
+
     for (unsigned int i = 0; i < m_nc; i++)
         m_multipliers[i] = L(off_L + i);
 }
@@ -279,6 +291,9 @@ void ChExternalDynamicsDAE::IntLoadConstraint_C(const unsigned int off,  // offs
                                                 bool do_clamp,           // apply clamping to c*C?
                                                 double recovery_clamp    // value for min/max clamping of c*C
 ) {
+    if (!IsActive())
+        return;
+
     for (unsigned int i = 0; i < m_nc; i++)
         Qc(off + i) += c * m_c[i];
 }
@@ -288,7 +303,7 @@ void ChExternalDynamicsDAE::IntLoadConstraint_Ct(const unsigned int off,  // off
                                                  const double c,          // the scaling factor
                                                  const double c_vel       // the scaling factor if the constraint is at speed level
 ) {
-    if (!IsRheonomous())
+    if (!IsActive() || !IsRheonomous())
         return;
 
     Qc.segment(off, m_nc) += c * m_ct;
@@ -300,6 +315,9 @@ void ChExternalDynamicsDAE::IntLoadResidual_CqL(const unsigned int off_L,    // 
                                                 const double c               // a scaling factor
 
 ) {
+    if (!IsActive())
+        return;
+
     for (unsigned int i = 0; i < m_nc; i++)
         m_constraints[i].AddJacobianTransposedTimesScalarInto(R, L(off_L + i) * c);
 }
