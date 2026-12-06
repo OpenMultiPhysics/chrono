@@ -786,7 +786,10 @@ int box_box(const real3& posT,
         *(ptT) = Rotate(cornerT, rotT) + posT;
         *(ptO) = Rotate(cornerO, rotO) + posO;
         real3 delta = penetrated * (*(ptO) - *(ptT));
-        real dist = std::sqrt(Dot(delta, delta));
+        real dist2 = Length2(delta);
+        if (dist2 < real(1e-12))
+            return 0;
+        real dist = std::sqrt(dist2);
         *(norm) = delta / dist;
         *(depth) = penetrated * dist;
         *(eff_radius) = edge_radius / 2;
@@ -810,7 +813,10 @@ int box_box(const real3& posT,
             locO = Rotate(locO, rotT) + posT;
 
             real3 delta = penetrated * (locO - locT);
-            real dist = std::sqrt(Dot(delta, delta));
+            real dist2 = Length2(delta);
+            if (dist2 < real(1e-12))
+                return 0;
+            real dist = std::sqrt(dist2);
 
             if (penetrated == 1 && dist > separation)
                 return 0;
@@ -880,7 +886,10 @@ int box_box(const real3& posT,
                     locO = Rotate(locO, rotT) + posT;
 
                     real3 delta = penetrated * (locO - locT);
-                    dist = std::sqrt(Dot(delta, delta));
+                    real dist2 = Length2(delta);
+                    if (dist2 < real(1e-12))
+                        continue;
+                    dist = std::sqrt(dist2);
 
                     if (penetrated == 1 && dist > separation)
                         continue;
@@ -938,7 +947,10 @@ int box_box(const real3& posT,
                 locO = Rotate(locO, rotO) + posO;
 
                 real3 delta = penetrated * (locO - locT);
-                dist = std::sqrt(Dot(delta, delta));
+                real dist2 = Length2(delta);
+                if (dist2 < real(1e-12))
+                    continue;
+                dist = std::sqrt(dist2);
 
                 if (penetrated == 1 && dist > separation)
                     continue;
@@ -994,7 +1006,10 @@ int box_box(const real3& posT,
                 locO = Rotate(locO, rotT) + posT;
 
                 real3 delta = penetrated * (locO - locT);
-                dist = std::sqrt(Dot(delta, delta));
+                real dist2 = Length2(delta);
+                if (dist2 < real(1e-12))
+                    continue;
+                dist = std::sqrt(dist2);
 
                 if (penetrated == 1 && dist > separation)
                     continue;
@@ -1050,6 +1065,8 @@ int triangle_box(const real3& pos1,
     assert(separation > 0 || penetrated == -1);
 
     // Calculate face normal.
+    if (Length2(Cross(v2[1] - v2[0], v2[2] - v2[0])) <= real(1e-24))
+        return 0;
     real3 nrm2 = triangle_normal(v2[0], v2[1], v2[2]);  // expressed in global frame
     real3 nrm2b = RotateT(nrm2, rot1);                  // expressed in box frame
 
@@ -1097,6 +1114,8 @@ int triangle_box(const real3& pos1,
         const auto& B = v[(j + 1) % 3];  // second point on triangle edge
         real3 AB = B - A;
         real AB_len2 = Length2(AB);
+        if (AB_len2 <= real(1e-24))
+            continue;
 
         // Clamp triangle edge to extended box slabs i2 and i3
         real tRange[2] = {-CH_REAL_MAX, +CH_REAL_MAX};
@@ -1143,7 +1162,10 @@ int triangle_box(const real3& pos1,
 
             // Check distance smaller than separation
             real3 delta = box_point - tri_point;
-            real dist = penetrated * Length(delta);
+            real dist2 = Length2(delta);
+            if (dist2 < real(1e-12))
+                continue;
+            real dist = penetrated * std::sqrt(dist2);
             if (dist > separation)
                 continue;
 
