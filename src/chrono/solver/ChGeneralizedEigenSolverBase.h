@@ -193,8 +193,10 @@ class ChGeneralizedEigenSolverBase {
 
         // Scale constraints matrix
         double scaling = 1.0;
-        if (scaleCq) {
+        if (scaleCq && K.rows() > 0) {
             scaling = K.diagonal().mean();
+            if (!(scaling > 0.0))
+                scaling = 1.0;
         }
 
         // Preallocate the A matrix
@@ -252,9 +254,11 @@ class ChGeneralizedEigenSolverBase {
 
         // Scale constraints matrix
         double scaling = 1.0;
-        if (scaleCq) {
+        if (scaleCq && K.rows() > 0) {
             // std::cout << "Scaling Cq" << std::endl;
             scaling = K.diagonal().mean();
+            if (!(scaling > 0.0))
+                scaling = 1.0;
         }
 
         A.resize(2 * n_vars + n_constr, 2 * n_vars + n_constr);

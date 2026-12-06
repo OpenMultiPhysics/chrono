@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <vector>
@@ -123,6 +124,12 @@ void TruncateKrylov(ChMatrixDynamic<std::complex<double>>& Q, ChMatrixDynamic<st
 
 // Compute the Schur decomposition of A and move its k eigenvalues of largest magnitude to the upper left block.
 void SortSchur(ChMatrixDynamic<std::complex<double>>& US, ChMatrixDynamic<std::complex<double>>& TS, const ChMatrixDynamic<std::complex<double>>& A, const int k) {
+    if (A.rows() == 0) {
+        US.resize(0, 0);
+        TS.resize(0, 0);
+        return;
+    }
+
     // Schur form A = U*T*U^H, with the eigenvalues of A on the diagonal of T, and their indices by decreasing magnitude
     Eigen::ComplexSchur<ChMatrixDynamic<std::complex<double>>> mschur(A, true);
     const ChMatrixDynamic<std::complex<double>>& U = mschur.matrixU();
@@ -138,7 +145,8 @@ void SortSchur(ChMatrixDynamic<std::complex<double>>& US, ChMatrixDynamic<std::c
     // Select the k eigenvalues of largest magnitude (change the selection to pick other eigenvalues)
     ChVectorDynamic<bool> select(es.size());
     select.setZero(es.size());
-    for (int i = 0; i < k; ++i)
+    const int num_select = std::clamp(k, 0, static_cast<int>(es.size()));
+    for (int i = 0; i < num_select; ++i)
         select(ix[i]) = true;
     US = U;
     TS = T;
@@ -168,10 +176,54 @@ void ExpandKrylov(ChMatrixDynamic<std::complex<double>>& Q,  // orthonormal basi
         w = w + w2;
         double nv = v.norm();
 
-        // next basis vector, and the new column of H: the projections w and the norm nv below them
-        Q.col(k + 1) = v / nv;
         H(Eigen::seq(0, k), k) = w;
-        H(k + 1, k) = nv;
+
+        // Happy breakdown: Q.leftCols(k + 1) spans an invariant subspace (or all of C^n).
+        // Set the subdiagonal entry to zero and, when an orthogonal complement exists, pick a fresh unit vector
+        // orthogonal to Q.leftCols(k + 1) to continue exploring the rest of the spectrum.
+        const double breakdown_tol = std::max(1e-13 * std::max(w.norm(), H.norm()), 1e-30);
+        if (nv <= breakdown_tol) {
+            H(k + 1, k) = 0.0;
+            if (k + 1 >= Q.rows()) {
+                Q.col(k + 1).setZero();
+            } else {
+                ChVectorDynamic<std::complex<double>> r(Q.rows());
+                bool found = false;
+                for (int attempt = 0; attempt < 2; ++attempt) {
+                    r.setRandom();
+                    r -= Q.leftCols(k + 1) * (Q.leftCols(k + 1).adjoint() * r);
+                    r -= Q.leftCols(k + 1) * (Q.leftCols(k + 1).adjoint() * r);
+                    double nr = r.norm();
+                    if (nr > 1e-12) {
+                        Q.col(k + 1) = r / nr;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    double best_norm = 0.0;
+                    ChVectorDynamic<std::complex<double>> best_r = ChVectorDynamic<std::complex<double>>::Zero(Q.rows());
+                    for (Eigen::Index idx = 0; idx < Q.rows(); ++idx) {
+                        r.setZero();
+                        r(idx) = 1.0;
+                        r -= Q.leftCols(k + 1) * (Q.leftCols(k + 1).adjoint() * r);
+                        r -= Q.leftCols(k + 1) * (Q.leftCols(k + 1).adjoint() * r);
+                        double nr = r.norm();
+                        if (nr > best_norm) {
+                            best_norm = nr;
+                            best_r = r;
+                        }
+                        if (nr > 0.5)
+                            break;
+                    }
+                    Q.col(k + 1) = best_r / best_norm;
+                }
+            }
+        } else {
+            // next basis vector, and the new column of H: the projections w and the norm nv below them
+            Q.col(k + 1) = v / nv;
+            H(k + 1, k) = nv;
+        }
     }
 }
 
@@ -190,38 +242,52 @@ bool RunKrylovSchur(ChMatrixDynamic<std::complex<double>>& Q,         // orthono
                     const int max_iterations,                         // maximum number of iterations
                     const double tol                                  // convergence tolerance
 ) {
-    Q.setZero(n, m + 1);
-    H.setZero(m + 1, m);
-    Q.col(0) = v1.normalized();
+    if (n <= 0 || k <= 0 || m <= 0) {
+        num_converged = 0;
+        num_iterations = 0;
+        return k <= 0;
+    }
+
+    const int m_eff = std::min(m, n);
+    const int k_eff = std::min(k, m_eff);
+
+    Q.setZero(n, m_eff + 1);
+    H.setZero(m_eff + 1, m_eff);
+    double v1_norm = v1.norm();
+    if (v1_norm > 0.0) {
+        Q.col(0) = v1 / v1_norm;
+    } else {
+        Q(0, 0) = 1.0;
+    }
     int p = 1;  // position (counted from 1) of the first Ritz pair not yet locked
 
-    // initial decomposition of order k, built by Arnoldi steps from the start vector
-    ExpandKrylov(Q, H, op, 0, k);
+    // initial decomposition of order k_eff, built by Arnoldi steps from the start vector
+    ExpandKrylov(Q, H, op, 0, k_eff);
 
     // restarts
     int i = 0;
-    while ((i < max_iterations) && (p <= k)) {
+    while ((i < max_iterations) && (p <= k_eff)) {
         i = i + 1;
 
-        // expansion to order m
-        ExpandKrylov(Q, H, op, k, m);
+        // expansion to order m_eff
+        ExpandKrylov(Q, H, op, k_eff, m_eff);
 
-        // Schur form of the Rayleigh quotient without its locked part (rows and columns p to m, counted from 1), with
+        // Schur form of the Rayleigh quotient without its locked part (rows and columns p to m_eff, counted from 1), with
         // the wanted Ritz values first, and the decomposition transformed accordingly: the coupling block of the
         // locked part, the active basis vectors and the residual row are rotated by the Schur vectors U
         ChMatrixDynamic<std::complex<double>> U;
         ChMatrixDynamic<std::complex<double>> T;
-        SortSchur(U, T, H(Eigen::seq(p - 1, m - 1), Eigen::seq(p - 1, m - 1)), k - p + 1);
-        H(Eigen::seq(p - 1, m - 1), Eigen::seq(p - 1, m - 1)) = T;
-        H(Eigen::seq(0, p - 1 - 1), Eigen::seq(p - 1, m - 1)) = H(Eigen::seq(0, p - 1 - 1), Eigen::seq(p - 1, m - 1)) * U;
-        Q.middleCols(p - 1, m - p + 1) = Q.middleCols(p - 1, m - p + 1) * U;
-        H.row(m)(Eigen::seq(p - 1, m - 1)) = H(m, m - 1) * U.bottomRows(1);
+        SortSchur(U, T, H(Eigen::seq(p - 1, m_eff - 1), Eigen::seq(p - 1, m_eff - 1)), k_eff - p + 1);
+        H(Eigen::seq(p - 1, m_eff - 1), Eigen::seq(p - 1, m_eff - 1)) = T;
+        H(Eigen::seq(0, p - 1 - 1), Eigen::seq(p - 1, m_eff - 1)) = H(Eigen::seq(0, p - 1 - 1), Eigen::seq(p - 1, m_eff - 1)) * U;
+        Q.middleCols(p - 1, m_eff - p + 1) = Q.middleCols(p - 1, m_eff - p + 1) * U;
+        H.row(m_eff)(Eigen::seq(p - 1, m_eff - 1)) = H(m_eff, m_eff - 1) * U.bottomRows(1);
 
-        // truncation to order k
-        TruncateKrylov(Q, H, k, m);
+        // truncation to order k_eff
+        TruncateKrylov(Q, H, k_eff, m_eff);
 
         // deflation: lock the leading Ritz pairs that have converged, in order
-        while (p <= k && TestConvergence(H, k, p, tol))
+        while (p <= k_eff && TestConvergence(H, k_eff, p, tol))
             p++;
     }
 
