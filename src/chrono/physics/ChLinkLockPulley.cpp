@@ -12,6 +12,7 @@
 // Authors: Alessandro Tasora, Radu Serban
 // =============================================================================
 
+#include <algorithm>
 #include <cmath>
 
 #include "chrono/physics/ChLinkLockPulley.h"
@@ -168,56 +169,59 @@ void ChLinkLockPulley::Update(double time, UpdateFlags update_flags) {
         // Move markers 1 and 2 to align them as pulley ends
 
         ChVector3d d21_w = dcc_w - GetDirShaft1() * Vdot(GetDirShaft1(), dcc_w);
-        ChVector3d D21_w = Vnorm(d21_w);
-
         shaft_dist = d21_w.Length();
 
-        ChVector3d U1_w = Vcross(GetDirShaft1(), D21_w);
+        if (shaft_dist > 0) {
+            ChVector3d D21_w = d21_w / shaft_dist;
+            ChVector3d U1_w = Vcross(GetDirShaft1(), D21_w);
 
-        double gamma1 = std::acos((r1 - r2) / shaft_dist);
+            double gamma1 = std::acos(std::clamp((r1 - r2) / shaft_dist, -1.0, 1.0));
 
-        ChVector3d Ru_w = D21_w * std::cos(gamma1) + U1_w * std::sin(gamma1);
-        ChVector3d Rl_w = D21_w * std::cos(gamma1) - U1_w * std::sin(gamma1);
+            ChVector3d Ru_w = D21_w * std::cos(gamma1) + U1_w * std::sin(gamma1);
+            ChVector3d Rl_w = D21_w * std::cos(gamma1) - U1_w * std::sin(gamma1);
 
-        belt_up1 = GetPosShaft1() + Ru_w * r1;
-        belt_low1 = GetPosShaft1() + Rl_w * r1;
-        belt_up2 = GetPosShaft1() + d21_w + Ru_w * r2;
-        belt_low2 = GetPosShaft1() + d21_w + Rl_w * r2;
+            belt_up1 = GetPosShaft1() + Ru_w * r1;
+            belt_low1 = GetPosShaft1() + Rl_w * r1;
+            belt_up2 = GetPosShaft1() + d21_w + Ru_w * r2;
+            belt_low2 = GetPosShaft1() + d21_w + Rl_w * r2;
 
-        // marker alignment
-        ChVector3d Dxu = Vnorm(belt_up2 - belt_up1);
-        ChVector3d Dyu = Ru_w;
-        ChVector3d Dzu = Vnorm(Vcross(Dxu, Dyu));
-        Dyu = Vnorm(Vcross(Dzu, Dxu));
-        ChMatrix33<> maU(Dxu, Dyu, Dzu);
+            // marker alignment
+            ChVector3d Dxu = belt_up2 - belt_up1;
+            if (!Dxu.Normalize())
+                Dxu = Vnorm(Vcross(GetDirShaft1(), Ru_w));
+            ChVector3d Dyu = Ru_w;
+            ChVector3d Dzu = Vnorm(Vcross(Dxu, Dyu));
+            Dyu = Vnorm(Vcross(Dzu, Dxu));
+            ChMatrix33<> maU(Dxu, Dyu, Dzu);
 
-        // ! Require that the BDF routine of marker won't handle speed and acc.calculus of the moved marker 2!
-        marker2->SetMotionType(ChMarker::MotionType::EXTERNAL);
-        marker1->SetMotionType(ChMarker::MotionType::EXTERNAL);
+            // ! Require that the BDF routine of marker won't handle speed and acc.calculus of the moved marker 2!
+            marker2->SetMotionType(ChMarker::MotionType::EXTERNAL);
+            marker1->SetMotionType(ChMarker::MotionType::EXTERNAL);
 
-        // move marker1 in proper position
-        marker1->ImposeAbsoluteTransform(ChFrame<>(this->belt_up1, maU.GetQuaternion()));
+            // move marker1 in proper position
+            marker1->ImposeAbsoluteTransform(ChFrame<>(this->belt_up1, maU.GetQuaternion()));
 
-        // move marker2 in proper position
-        marker2->ImposeAbsoluteTransform(ChFrame<>(this->belt_up2, maU.GetQuaternion()));
+            // move marker2 in proper position
+            marker2->ImposeAbsoluteTransform(ChFrame<>(this->belt_up2, maU.GetQuaternion()));
 
-        double phase_correction_up = m_delta * r1;
-        double hU = Vlength(belt_up2 - belt_up1) + phase_correction_up;
+            double phase_correction_up = m_delta * r1;
+            double hU = Vlength(belt_up2 - belt_up1) + phase_correction_up;
 
-        // imposed relative positions/speeds
-        deltaC.pos = ChVector3d(-hU, 0, 0);
-        // ChLinkLockLock::UpdateTime overwrites deltaC with the imposed motion laws, so the belt length
-        // must also be imposed through the X motion law
-        if (auto fc = std::dynamic_pointer_cast<ChFunctionConst>(motion_X))
-            fc->SetConstant(-hU);
-        else
-            motion_X = chrono_types::make_shared<ChFunctionConst>(-hU);
-        deltaC_dt.pos = VNULL;
-        deltaC_dtdt.pos = VNULL;
+            // imposed relative positions/speeds
+            deltaC.pos = ChVector3d(-hU, 0, 0);
+            // ChLinkLockLock::UpdateTime overwrites deltaC with the imposed motion laws, so the belt length
+            // must also be imposed through the X motion law
+            if (auto fc = std::dynamic_pointer_cast<ChFunctionConst>(motion_X))
+                fc->SetConstant(-hU);
+            else
+                motion_X = chrono_types::make_shared<ChFunctionConst>(-hU);
+            deltaC_dt.pos = VNULL;
+            deltaC_dtdt.pos = VNULL;
 
-        deltaC.rot = QUNIT;  // no relative rotations imposed!
-        deltaC_dt.rot = QNULL;
-        deltaC_dtdt.rot = QNULL;
+            deltaC.rot = QUNIT;  // no relative rotations imposed!
+            deltaC_dt.rot = QNULL;
+            deltaC_dtdt.rot = QNULL;
+        }
     }
 
     // Inherit to parent class
