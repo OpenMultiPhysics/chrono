@@ -397,12 +397,12 @@ Vec3 ChHydraulicActuator3::EvaluatePressureRates(double t, const Vec3& p, double
     Vec3 Be(1.0 / ooBe1, 1.0 / ooBe2, 1.0 / ooBe3);
 
     // Compute volume flows
-    auto Q = dvalve.ComputeVolumeFlows(U, p.segment(0, 2), pP, pT);
+    auto Q = dvalve.ComputeVolumeFlows(U, Vec2(p(2), p(1)), pP, pT);
     double Q31 = tvalve.ComputeVolumeFlow(p(2), p(0));
 
     // Compute pressure rates
     Vec3 pd;
-    pd(0) = (Be(0) / V(0)) * (Q(0) - Ac(0) * sd);
+    pd(0) = (Be(0) / V(0)) * (Q31 - Ac(0) * sd);
     pd(1) = (Be(1) / V(1)) * (Ac(1) * sd - Q(1));
     pd(2) = (Be(2) / V(2)) * (Q(0) - Q31);
     return pd;
