@@ -59,7 +59,18 @@ static void PopulateBulletMesh(cbtTriangleMesh* bullet_mesh, std::shared_ptr<ChT
     }
 }
 
-// Utility class to convert a Chrono frame into a Bullet transform.
+// Utility function to construct a Bullet connected-triangle shape.
+static std::shared_ptr<cbtChTriangleShape> CreateBulletTriangleShape(std::shared_ptr<ChCollisionShapeConnectedTriangle> shape_triangle, cbtScalar margin) {
+    auto bt_shape = chrono_types::make_shared<cbtChTriangleShape>(shape_triangle->V1, shape_triangle->V2, shape_triangle->V3,              //
+                                                                  shape_triangle->eP1, shape_triangle->eP2, shape_triangle->eP3,           //
+                                                                  shape_triangle->ownsV1, shape_triangle->ownsV2, shape_triangle->ownsV3,  //
+                                                                  shape_triangle->ownsE1, shape_triangle->ownsE2, shape_triangle->ownsE3,  //
+                                                                  shape_triangle->sradius);
+    bt_shape->setMargin(margin);
+    return bt_shape;
+}
+
+// Utility function to convert a Chrono frame into a Bullet transform.
 class cbtTransformCH : public cbtTransform {
   public:
     cbtTransformCH(const chrono::ChFrame<>& frame) {
@@ -262,7 +273,9 @@ void ChCollisionModelBullet::Populate() {
             }
             case ChCollisionShape::Type::CONNECTEDTRIANGLE: {
                 auto shape_triangle = std::static_pointer_cast<ChCollisionShapeConnectedTriangle>(shape);
-                InjectTriangleProxy(shape_triangle);
+                model->SetSafeMargin(shape_triangle->sradius);
+                auto bt_shape = CreateBulletTriangleShape(shape_triangle, (cbtScalar)GetSuggestedFullMargin());
+                InjectShape(shape_triangle, bt_shape, frame);
                 break;
             }
             default: {
@@ -546,7 +559,9 @@ void ChCollisionModelBullet::InjectTriangleMesh(std::shared_ptr<ChCollisionShape
 
             // Inject connected triangle
             shape_triangle->SetParentShape(shape_trimesh);
-            InjectTriangleProxy(shape_triangle);
+            model->SetSafeMargin(shape_triangle->sradius);
+            auto bt_shape = CreateBulletTriangleShape(shape_triangle, (cbtScalar)GetSuggestedFullMargin());
+            InjectShape(shape_triangle, bt_shape, frame);
 
             // Mark added vertices
             added_vertices[tri_verts_indices.x()] = true;
@@ -613,12 +628,7 @@ void ChCollisionModelBullet::InjectTriangleMesh(std::shared_ptr<ChCollisionShape
 void ChCollisionModelBullet::InjectTriangleProxy(std::shared_ptr<ChCollisionShapeConnectedTriangle> shape_triangle) {
     model->SetSafeMargin(shape_triangle->sradius);
 
-    auto bt_shape = chrono_types::make_shared<cbtChTriangleShape>(shape_triangle->V1, shape_triangle->V2, shape_triangle->V3,              //
-                                                                  shape_triangle->eP1, shape_triangle->eP2, shape_triangle->eP3,           //
-                                                                  shape_triangle->ownsV1, shape_triangle->ownsV2, shape_triangle->ownsV3,  //
-                                                                  shape_triangle->ownsE1, shape_triangle->ownsE2, shape_triangle->ownsE3,  //
-                                                                  shape_triangle->sradius);
-    bt_shape->setMargin((cbtScalar)GetSuggestedFullMargin());
+    auto bt_shape = CreateBulletTriangleShape(shape_triangle, (cbtScalar)GetSuggestedFullMargin());
 
     InjectShape(shape_triangle, bt_shape, ChFrame<>());
 }
