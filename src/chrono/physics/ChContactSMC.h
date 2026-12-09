@@ -118,7 +118,8 @@ class ChApi ChContactSMC : public ChContact {
     );
 
     /// Compute all forces in a contiguous array.
-    /// Used in finite-difference Jacobian approximation.
+    /// Used in finite-difference Jacobian approximation. The contact force is evaluated with the given states, keeping
+    /// the contact normal, and mapped to generalized forces at the contact points in the current configuration.
     void CalculateQ(const ChState& stateA_x,                   ///< state positions for objA
                     const ChStateDelta& stateA_w,              ///< state velocities for objA
                     const ChState& stateB_x,                   ///< state positions for objB
@@ -136,6 +137,7 @@ class ChApi ChContactSMC : public ChContact {
 
     /// Apply contact forces to the two objects.
     /// (new version, for interfacing to ChTimestepper and ChIntegrable)
+    /// With stiff contact, the force is evaluated in the current state of the objects, consistently with its Jacobian.
     virtual void ContIntLoadResidual_F(ChVectorDynamic<>& R, const double c) override;
 
     /// Inject Jacobian blocks into the system descriptor.
@@ -147,10 +149,25 @@ class ChApi ChContactSMC : public ChContact {
     virtual void ContKRMmatricesLoad(double Kfactor, double Rfactor) override;
 
   private:
+    /// Compute all forces in a contiguous array, mapped to generalized forces in the configuration given by the current
+    /// state positions stateA_x0 and stateB_x0.
+    void CalculateQ(const ChState& stateA_x,                   ///< state positions for objA
+                    const ChStateDelta& stateA_w,              ///< state velocities for objA
+                    const ChState& stateB_x,                   ///< state positions for objB
+                    const ChStateDelta& stateB_w,              ///< state velocities for objB
+                    const ChState& stateA_x0,                  ///< current state positions for objA
+                    const ChState& stateB_x0,                  ///< current state positions for objB
+                    const ChContactMaterialCompositeSMC& mat,  ///< composite material for contact pair
+                    ChVectorDynamic<>& Q                       ///< output generalized forces
+    );
+
     struct ChContactJacobian {
         ChKRMBlock m_KRM;             ///< sum of scaled K and R, with pointers to sparse variables
         ChMatrixDynamic<double> m_K;  ///< K = dQ/dx
         ChMatrixDynamic<double> m_R;  ///< R = dQ/dv
+        ChContactMaterialCompositeSMC m_mat;  ///< composite material for contact pair
+        ChVector3d m_p1_loc;                  ///< contact point on objA, in the frame of its collision model
+        ChVector3d m_p2_loc;                  ///< contact point on objB, in the frame of its collision model
     };
 
     ChVector3d m_force;        ///< contact force on objB
