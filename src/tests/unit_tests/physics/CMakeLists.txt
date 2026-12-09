@@ -17,6 +17,7 @@ SET(TESTS
     utest_CH_nsc_rolling_friction
     utest_CH_solver_apgd
     utest_CH_solver_vi
+    utest_CH_solver_admm
 )
 
 if(CH_ENABLE_MODULE_PARDISO_MKL)
