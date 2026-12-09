@@ -93,7 +93,7 @@ void mrole_VehicleFull::Create(bool fixed,
     m_axles[0]->m_wheels[0] = chrono_types::make_shared<mrole_Wheel>("Wheel_FL1");
     m_axles[0]->m_wheels[1] = chrono_types::make_shared<mrole_Wheel>("Wheel_FR1");
     m_axles[1]->m_wheels.resize(2);
-    m_axles[1]->m_wheels[0] = chrono_types::make_shared<mrole_Wheel>("Wheel_FR2");
+    m_axles[1]->m_wheels[0] = chrono_types::make_shared<mrole_Wheel>("Wheel_FL2");
     m_axles[1]->m_wheels[1] = chrono_types::make_shared<mrole_Wheel>("Wheel_FR2");
     m_axles[2]->m_wheels.resize(2);
     m_axles[2]->m_wheels[0] = chrono_types::make_shared<mrole_Wheel>("Wheel_RL1");
@@ -164,15 +164,16 @@ void mrole_VehicleFull::Initialize(const ChCoordsys<>& chassisPos, double chassi
     m_steerings[0]->Initialize(m_chassis, offset1, QUNIT);
     m_steerings[1]->Initialize(m_chassis, offset2, QUNIT);
 
+    // Initial wheel angular velocities, left and right of each axle (4 values apply to both front and both rear axles)
+    std::vector<double> omega = m_omega;
+    if (omega.size() == 4)
+        omega = {m_omega[0], m_omega[1], m_omega[0], m_omega[1], m_omega[2], m_omega[3], m_omega[2], m_omega[3]};
+
     // Initialize the axle subsystems.
-    m_axles[0]->Initialize(m_chassis, nullptr, m_steerings[0], ChVector3d(0.0, 0, 0), ChVector3d(0), 0.0, m_omega[0],
-                           m_omega[1]);
-    m_axles[1]->Initialize(m_chassis, nullptr, m_steerings[1], ChVector3d(-1.55, 0, 0), ChVector3d(0), 0.0, m_omega[0],
-                           m_omega[1]);
-    m_axles[2]->Initialize(m_chassis, nullptr, nullptr, ChVector3d(-3.45, 0, 0), ChVector3d(0), 0.0, m_omega[2],
-                           m_omega[3]);
-    m_axles[3]->Initialize(m_chassis, nullptr, nullptr, ChVector3d(-5.0, 0, 0), ChVector3d(0), 0.0, m_omega[2],
-                           m_omega[3]);
+    m_axles[0]->Initialize(m_chassis, nullptr, m_steerings[0], ChVector3d(0.0, 0, 0), ChVector3d(0), 0.0, omega[0], omega[1]);
+    m_axles[1]->Initialize(m_chassis, nullptr, m_steerings[1], ChVector3d(-1.55, 0, 0), ChVector3d(0), 0.0, omega[2], omega[3]);
+    m_axles[2]->Initialize(m_chassis, nullptr, nullptr, ChVector3d(-3.45, 0, 0), ChVector3d(0), 0.0, omega[4], omega[5]);
+    m_axles[3]->Initialize(m_chassis, nullptr, nullptr, ChVector3d(-5.0, 0, 0), ChVector3d(0), 0.0, omega[6], omega[7]);
 
     // Initialize the driveline subsystem
     std::vector<int> driven_susp_indexes(m_driveline->GetNumDrivenAxles());

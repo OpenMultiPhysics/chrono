@@ -49,6 +49,10 @@ void ChAxle::Initialize(std::shared_ptr<ChChassis> chassis,
                         double wheel_separation,
                         double left_ang_vel,
                         double right_ang_vel) {
+    // Number of bodies in the system before the axle components are created
+    ChSystem* system = chassis->GetSystem();
+    size_t num_bodies = system->GetBodies().size();
+
     m_suspension->Initialize(chassis, subchassis, steering, susp_location, left_ang_vel, right_ang_vel);
     if (m_brake_left && m_brake_right) {
         m_brake_left->Initialize(chassis, m_suspension, LEFT);
@@ -68,6 +72,16 @@ void ChAxle::Initialize(std::shared_ptr<ChChassis> chassis,
     if (m_antirollbar) {
         assert(m_suspension->IsIndependent());
         m_antirollbar->Initialize(chassis, m_suspension, arb_location);
+    }
+
+    // The axle bodies are created at rest. If the chassis moves (e.g., the chassis of a trailer pulled by a vehicle
+    // initialized with a forward velocity), give them the translational velocity of the chassis, consistent with the
+    // suspension joints. Body angular velocities (initial wheel spin) are not changed.
+    auto chassis_body = chassis->GetBody();
+    if (!chassis_body->IsFixed() && chassis_body->GetPosDt() != VNULL) {
+        const auto& bodies = system->GetBodies();
+        for (size_t i = num_bodies; i < bodies.size(); i++)
+            bodies[i]->SetPosDt(chassis_body->GetPosDt());
     }
 }
 

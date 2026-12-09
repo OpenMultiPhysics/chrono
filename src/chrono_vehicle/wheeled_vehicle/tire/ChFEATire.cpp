@@ -22,6 +22,9 @@
 
 #include "chrono_vehicle/wheeled_vehicle/tire/ChFEATire.h"
 
+#include "chrono/fea/ChNodeFEAxyzDDD.h"
+#include "chrono/fea/ChNodeFEAxyzrot.h"
+
 namespace chrono {
 namespace vehicle {
 
@@ -52,6 +55,29 @@ ChFEATire::~ChFEATire() {
 }
 
 // -----------------------------------------------------------------------------
+
+// Impose on all nodes of the mesh the rigid-body velocity field of the given wheel body (translation and spin), so that
+// the tire starts consistent with its rim. The position rates are the velocities of the corresponding wheel points.
+// Gradient (slope) coordinates of ANCF nodes rotate with the wheel (rate = omega x gradient) and nodes with rotational
+// coordinates get the wheel angular velocity.
+static void InitializeNodeVelocities(ChMesh& mesh, const ChBody& wheel) {
+    const ChVector3d& omega = wheel.GetAngVelParent();
+    for (const auto& node : mesh.GetNodes()) {
+        if (auto xyz = std::dynamic_pointer_cast<ChNodeFEAxyz>(node)) {
+            xyz->SetPosDt(wheel.PointSpeedLocalToParent(wheel.TransformPointParentToLocal(xyz->GetPos())));
+            if (auto xyzD = std::dynamic_pointer_cast<ChNodeFEAxyzD>(node))
+                xyzD->SetSlope1Dt(Vcross(omega, xyzD->GetSlope1()));
+            if (auto xyzDD = std::dynamic_pointer_cast<ChNodeFEAxyzDD>(node))
+                xyzDD->SetSlope2Dt(Vcross(omega, xyzDD->GetSlope2()));
+            if (auto xyzDDD = std::dynamic_pointer_cast<ChNodeFEAxyzDDD>(node))
+                xyzDDD->SetSlope3Dt(Vcross(omega, xyzDDD->GetSlope3()));
+        } else if (auto xyzrot = std::dynamic_pointer_cast<ChNodeFEAxyzrot>(node)) {
+            xyzrot->SetPosDt(wheel.PointSpeedLocalToParent(wheel.TransformPointParentToLocal(xyzrot->GetPos())));
+            xyzrot->SetAngVelParent(omega);
+        }
+    }
+}
+
 void ChFEATire::Initialize(std::shared_ptr<ChWheel> wheel) {
     ChDeformableTire::Initialize(wheel);
 
@@ -66,6 +92,9 @@ void ChFEATire::Initialize(std::shared_ptr<ChWheel> wheel) {
 
     // Create the FEA nodes and elements
     CreateMesh(*(wheel->GetSpindle().get()), wheel->GetSide());
+
+    // Start the tire nodes with the velocity of the (moving, spinning) wheel
+    InitializeNodeVelocities(*m_mesh, *wheel->GetSpindle());
 
     // Create a load container
     m_load_container = chrono_types::make_shared<ChLoadContainer>();

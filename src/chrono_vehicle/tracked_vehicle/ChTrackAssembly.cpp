@@ -37,6 +37,140 @@ ChTrackAssembly::ChTrackAssembly(const std::string& name, VehicleSide side)
     : ChPart(name), m_side(side) {}
 
 // -----------------------------------------------------------------------------
+// Initial velocities of a track assembly attached to a moving chassis.
+//
+// The chassis moves with forward speed u (velocity component along the chassis X axis). In a steady motion without
+// slip, the track loop moves relative to the chassis with speed u along itself, so that the shoes of the lower run are
+// at rest with respect to the ground and those of the upper run move with twice the chassis velocity. The road wheels
+// and rollers roll on the straight runs (relative angular velocity u/r, r being the wheel radius), and the shoes wrapped
+// around a wheel (sprocket, idler) rotate with the wheel about its center.
+//
+// The relative motion of the track shoes is obtained from the assembled track. Over the time T = pitch/u, a shoe moves
+// onto the pose of its successor along the loop. If this displacement is a rotation by an angle theta about the center
+// of a wheel (the shoe is wrapped around the wheel), the shoe is given the relative angular velocity theta/T about the
+// wheel center, and the wheel spins with the same angular velocity. All other shoes (straight runs and transitions
+// between runs and wraps) translate relative to the chassis with speed u, along the line joining their two neighbors.
+// Other bodies of a track shoe (connectors, web segments) move rigidly with the shoe body.
+// -----------------------------------------------------------------------------
+
+// Set the velocity of a body that moves with the chassis and (possibly) spins about the chassis Y axis.
+static void SetVelocityOnChassis(ChBody& body, const ChBodyAuxRef& chassis_body, double spin) {
+    body.SetPosDt(chassis_body.PointSpeedLocalToParent(chassis_body.TransformPointParentToLocal(body.GetPos())));
+    body.SetAngVelParent(chassis_body.GetAngVelParent() + spin * chassis_body.GetFrameRefToAbs().GetRotMat().GetAxisY());
+}
+
+// The bodies of each track shoe are provided in 'shoe_bodies' (the main shoe body and, e.g., connectors or web segments).
+static void InitializeTrackVelocities(ChTrackAssembly& track, ChChassis& chassis, const std::vector<std::vector<std::shared_ptr<ChBody>>>& shoe_bodies) {
+    auto chassis_body = chassis.GetBody();
+    if (chassis.IsFixed() || (chassis_body->GetPosDt() == VNULL && chassis_body->GetAngVelParent() == VNULL))
+        return;
+
+    const ChFrame<>& chassis_frame = chassis_body->GetFrameRefToAbs();
+    ChVector3d ydir = chassis_frame.GetRotMat().GetAxisY();
+    double u = Vdot(chassis_body->GetPosDt(), chassis_frame.GetRotMat().GetAxisX());
+
+    // Wheel bodies and their radii (sprocket, idler, road wheels, rollers)
+    std::vector<std::shared_ptr<ChBody>> wheels;
+    std::vector<double> radii;
+    wheels.push_back(track.GetSprocket()->GetGearBody());
+    radii.push_back(track.GetSprocket()->GetAssemblyRadius());
+    wheels.push_back(track.GetIdler()->GetWheelBody());
+    radii.push_back(track.GetIdler()->GetWheelRadius());
+    for (size_t i = 0; i < track.GetNumTrackSuspensions(); i++) {
+        wheels.push_back(track.GetTrackSuspension(i)->GetWheelBody());
+        radii.push_back(track.GetTrackSuspension(i)->GetWheelRadius());
+    }
+    for (size_t i = 0; i < track.GetNumRollers(); i++) {
+        wheels.push_back(track.GetRoller(i)->GetBody());
+        radii.push_back(track.GetRoller(i)->GetRadius());
+    }
+
+    // Relative motion of the track shoes
+    size_t num_shoes = track.GetNumTrackShoes();
+    std::vector<ChVector3d> shoe_vel(num_shoes, VNULL);  // velocity of the shoe center, relative to the chassis
+    std::vector<double> shoe_omega(num_shoes, 0);        // angular velocity about the chassis Y axis, relative to the chassis
+    std::vector<int> shoe_wheel(num_shoes, -1);          // index of the wheel the shoe is wrapped around (if any)
+    if (num_shoes > 2 && u != 0) {
+        // Direction of the track motion along the loop. Relative to the chassis, the lower run moves backward (for u > 0),
+        // i.e. clockwise in the chassis X-Z plane. Compare with the orientation of the shoe sequence (signed area).
+        double area = 0;
+        for (size_t i = 0; i < num_shoes; i++) {
+            auto p = chassis_frame.TransformPointParentToLocal(track.GetTrackShoe(i)->GetShoeBody()->GetPos());
+            auto q = chassis_frame.TransformPointParentToLocal(track.GetTrackShoe((i + 1) % num_shoes)->GetShoeBody()->GetPos());
+            area += p.x() * q.z() - q.x() * p.z();
+        }
+        size_t step = (area < 0) ? 1 : num_shoes - 1;
+
+        double rate = u / track.GetTrackShoe(0)->GetPitch();  // 1/T
+        for (size_t i = 0; i < num_shoes; i++) {
+            auto shoe = track.GetTrackShoe(i)->GetShoeBody();
+            auto next = track.GetTrackShoe((i + step) % num_shoes)->GetShoeBody();
+            auto prev = track.GetTrackShoe((i + num_shoes - step) % num_shoes)->GetShoeBody();
+
+            // Translation along the track
+            shoe_vel[i] = u * (next->GetPos() - prev->GetPos()).GetNormalized();
+
+            // Rotation angle and center of the rigid displacement onto the successor shoe. With r = p - center:
+            // d = R(theta) r - r = 2 sin(theta/2) R(theta/2) (Y x r).
+            ChQuaternion<> q = next->GetRot() * shoe->GetRot().GetConjugate();
+            if (q.e0() < 0)
+                q = -q;
+            double theta = Vdot(q.GetRotVec(), ydir);
+            if (std::abs(theta) < 1e-6)
+                continue;
+            ChVector3d y_cross_r = QuatFromAngleAxis(-theta / 2, ydir).Rotate(next->GetPos() - shoe->GetPos()) / (2 * std::sin(theta / 2));
+            ChVector3d center = shoe->GetPos() + Vcross(ydir, y_cross_r);
+            for (size_t k = 0; k < wheels.size(); k++) {
+                ChVector3d offset = center - wheels[k]->GetPos();
+                offset -= Vdot(offset, ydir) * ydir;
+                if (offset.Length() < 0.1 * radii[k]) {
+                    shoe_wheel[i] = (int)k;
+                    shoe_omega[i] = rate * theta;
+                    shoe_vel[i] = shoe_omega[i] * y_cross_r;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Wheels: chassis motion plus spin. A wheel with wrapped shoes rotates with these shoes; all others roll on a
+    // straight track run.
+    for (size_t k = 0; k < wheels.size(); k++) {
+        double sum = 0;
+        int count = 0;
+        for (size_t i = 0; i < num_shoes; i++) {
+            if (shoe_wheel[i] == (int)k) {
+                sum += shoe_omega[i];
+                count++;
+            }
+        }
+        SetVelocityOnChassis(*wheels[k], *chassis_body, count > 0 ? sum / count : u / radii[k]);
+    }
+
+    // Sprocket axle shaft (connected to the gear body with direction -Y)
+    auto gear = track.GetSprocket()->GetGearBody();
+    track.GetSprocket()->GetAxle()->SetPosDt(-gear->GetAngVelLocal().y());
+
+    // Idler and suspension carrier bodies
+    SetVelocityOnChassis(*track.GetIdler()->GetCarrierBody(), *chassis_body, 0);
+    for (size_t i = 0; i < track.GetNumTrackSuspensions(); i++)
+        SetVelocityOnChassis(*track.GetTrackSuspension(i)->GetCarrierBody(), *chassis_body, 0);
+
+    // Track shoes and their other bodies
+    for (size_t i = 0; i < num_shoes; i++) {
+        auto shoe_body = track.GetTrackShoe(i)->GetShoeBody();
+        SetVelocityOnChassis(*shoe_body, *chassis_body, shoe_omega[i]);
+        shoe_body->SetPosDt(shoe_body->GetPosDt() + shoe_vel[i]);
+        for (auto& body : shoe_bodies[i]) {
+            if (body == shoe_body)
+                continue;
+            body->SetPosDt(shoe_body->PointSpeedLocalToParent(shoe_body->TransformPointParentToLocal(body->GetPos())));
+            body->SetAngVelParent(shoe_body->GetAngVelParent());
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
 // Get the complete state for the specified track shoe.
 // -----------------------------------------------------------------------------
 BodyState ChTrackAssembly::GetTrackShoeState(size_t id) const {
@@ -111,6 +245,13 @@ void ChTrackAssembly::Initialize(std::shared_ptr<ChChassis> chassis, const ChVec
         chassis->AddTerrainLoad(fload);
         chassis->AddTerrainLoad(tload);
     }
+
+    // If the chassis moves (e.g., for a vehicle initialized with a non-zero forward velocity), start the track assembly
+    // in the corresponding steady motion without slip
+    std::vector<std::vector<std::shared_ptr<ChBody>>> shoe_bodies(num_shoes);
+    for (size_t i = 0; i < num_shoes; ++i)
+        shoe_bodies[i] = GetTrackShoe(i)->GetBodyList();
+    InitializeTrackVelocities(*this, *chassis, shoe_bodies);
 
     // Mark as initialized
     ChPart::Initialize();
@@ -265,12 +406,12 @@ std::vector<std::shared_ptr<ChBody>> ChTrackAssembly::GetBodyList() const {
     }
 
     {
-        auto b = m_idler->GetBodyList();
+        auto b = m_idler->GetComponents().bodies;
         bodies.insert(bodies.end(), b.begin(), b.end());
     }
 
     for (auto& suspension : m_suspensions) {
-        auto b = suspension->GetBodyList();
+        auto b = suspension->GetComponents().bodies;
         bodies.insert(bodies.end(), b.begin(), b.end());
     }
 

@@ -318,6 +318,14 @@ void ChChassisRear::Initialize(std::shared_ptr<ChChassis> chassis, int collision
 
     m_body->SetFrameRefToAbs(chassis_frame);
 
+    // Start with the rigid-body velocity of the front chassis (e.g., if the front chassis was initialized with a
+    // non-zero forward velocity), consistent with the chassis connector.
+    if (!m_fixed) {
+        auto front_body = chassis->GetBody();
+        m_body->SetPosDt(front_body->PointSpeedLocalToParent(front_body->TransformPointParentToLocal(m_body->GetPos())));
+        m_body->SetAngVelParent(front_body->GetAngVelParent());
+    }
+
     system->Add(m_body);
 
     // Add containers for bushing elements and external forces.

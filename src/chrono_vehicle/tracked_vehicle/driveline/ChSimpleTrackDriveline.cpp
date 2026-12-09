@@ -43,6 +43,9 @@ void ChSimpleTrackDriveline::Initialize(std::shared_ptr<ChChassis> chassis,
     m_shaft_left = track_left->GetSprocket()->GetAxle();
     m_shaft_right = track_right->GetSprocket()->GetAxle();
 
+    // Initialize the driveshaft speed from the initial sprocket angular velocities (as calculated in Synchronize).
+    m_driveshaft_speed = -0.5 * (m_shaft_left->GetPosDt() + m_shaft_right->GetPosDt());
+
     // Mark initialized
     ChPart::Initialize();
 }

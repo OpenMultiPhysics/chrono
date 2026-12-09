@@ -44,7 +44,7 @@ Kraz::Kraz()
       m_tire_step_size(-1),
       m_initFwdVel(0),
       m_initPos(ChCoordsys<>(ChVector3d(0, 0, 1), QUNIT)),
-      m_initOmega({0, 0, 0, 0}) {}
+      m_initOmega({0, 0, 0, 0, 0, 0}) {}
 
 Kraz::Kraz(ChSystem* system)
     : m_system(system),
@@ -60,7 +60,7 @@ Kraz::Kraz(ChSystem* system)
       m_tire_step_size(-1),
       m_initFwdVel(0),
       m_initPos(ChCoordsys<>(ChVector3d(0, 0, 1), QUNIT)),
-      m_initOmega({0, 0, 0, 0}) {}
+      m_initOmega({0, 0, 0, 0, 0, 0}) {}
 
 Kraz::~Kraz() {
     delete m_tractor;
@@ -96,6 +96,7 @@ void Kraz::Initialize() {
     m_tractor = m_system ? new Kraz_tractor(m_system, m_fixed, m_chassisCollisionType)
                          : new Kraz_tractor(m_fixed, m_chassisCollisionType, m_contactMethod);
     m_tractor->SetCollisionSystemType(m_collsysType);
+    m_tractor->SetInitWheelAngVel(m_initOmega);
     m_tractor->Initialize(m_initPos, m_initFwdVel);
 
     auto drvLine = std::static_pointer_cast<ChShaftsDriveline4WD>(m_tractor->GetDriveline());
