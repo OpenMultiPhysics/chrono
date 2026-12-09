@@ -26,6 +26,20 @@ namespace chrono {
 
 // -----------------------------------------------------------------------------
 
+// Check whether a Newton iteration with an out-of-date Jacobian (modified Newton) can pass its convergence test within
+// the remaining iterations. With a fixed matrix the iteration converges linearly, with a rate that grows with the
+// change of the Jacobian since its evaluation (e.g., a stiff force that varies strongly within the step, such as
+// radiation ~ T^4), and diverges if the rate exceeds 1. Given the current value 'nrm' of the quantity tested for
+// convergence and the rate estimated from the last two iterations, its value after 'num_iters' further iterations is
+// estimated as nrm*rate^num_iters and compared with the tolerance 'tol' of the convergence test.
+static bool NewtonRateSufficient(double nrm, double rate, unsigned int num_iters, double tol) {
+    if (nrm < tol)
+        return true;
+    if (!(rate < 1))
+        return false;
+    return nrm * std::pow(rate, num_iters) < tol;
+}
+
 CH_UPCASTING(ChTimestepperImplicit, ChTimestepper)
 
 ChTimestepperImplicit::ChTimestepperImplicit()
@@ -128,10 +142,12 @@ void ChTimestepperImplicit::Advance(double dt) {
 //   - at the beginning of a step
 //   - on a step size decrease
 //   - if the Newton iteration does not converge with an out-of-date matrix
+//   - if the convergence rate with the out-of-date matrix is too slow to converge within the remaining iterations
 // If using JacobianUpdate::NEVER, a matrix update occurs:
 //   - only at the beginning of the very first step
 // If using JacobianUpdate::AUTOMATIC, a matrix update occurs:
 //   - on a convergence failure with out of date Jacobian
+//   - if the convergence rate with the out-of-date matrix is too slow to converge within the remaining iterations
 //
 void ChTimestepperImplicit::OnAdvance(double dt) {
     // On entry, call_setup is true only:
@@ -217,6 +233,12 @@ void ChTimestepperImplicit::OnAdvance(double dt) {
                 converged = true;
                 break;
             }
+
+            // With an out-of-date Jacobian, re-evaluate it at the next iteration if the updates do not decrease fast
+            // enough to pass the update test (|Ds|_WRMS < 1) within the remaining iterations
+            if (jacobian_update_method != JacobianUpdate::NEVER && iteration > 0 &&
+                !NewtonRateSufficient(Ds_nrm, Ds_nrm_hist[iteration % 3] / Ds_nrm_hist[(iteration - 1) % 3], max_iters - 1 - iteration, 1.0))
+                call_setup = true;
         }
 
         if (converged) {
@@ -1124,7 +1146,11 @@ void ChTimestepperNewmark::OnAdvance(double dt) {
     //
     call_setup = (jacobian_update_method == JacobianUpdate::EVERY_ITERATION);
 
+    // Error weights for the acceleration updates (used to decide on Jacobian re-evaluations with modified Newton)
+    CalcErrorWeights(A, reltol, abstolS, ewtS);
+
     bool converged = false;
+    double Ds_nrm_prev = 0;
     unsigned int iteration;
     for (iteration = 0; iteration < max_iters; ++iteration) {
         integrable->StateScatter(Xnew, Vnew, T + dt, UpdateFlags::UPDATE_ALL_NO_VISUAL);  // state -> system
@@ -1192,8 +1218,13 @@ void ChTimestepperNewmark::OnAdvance(double dt) {
             call_analyze = false;
         }
 
-        // If using modified Newton, do not call Setup again
-        call_setup = (jacobian_update_method == JacobianUpdate::EVERY_ITERATION);
+        // If using modified Newton, do not call Setup again, unless the acceleration updates are still significant
+        // (|Ds|_WRMS >= 1) and do not decrease fast enough to become negligible within the remaining iterations
+        double Ds_nrm_iter = Ds.norm();
+        bool refresh =
+            jacobian_update_method != JacobianUpdate::NEVER && iteration > 0 && !NewtonRateSufficient(Ds.wrmsNorm(ewtS), Ds_nrm_iter / Ds_nrm_prev, max_iters - 1 - iteration, 1.0);
+        call_setup = (jacobian_update_method == JacobianUpdate::EVERY_ITERATION) || refresh;
+        Ds_nrm_prev = Ds_nrm_iter;
 
         L += Dl;  // Note it is not -= Dl because we assume StateSolveCorrection flips sign of Dl
         Anew += Ds;

@@ -40,6 +40,9 @@ namespace chrono {
 /// - residual test: |R| < abstolS and |C| < abstolS (2-norms);
 /// - update test: |Ds|_WRMS < 1 and |Dl|_WRMS < 1.
 ///
+/// With modified Newton (Jacobian not updated at every iteration), the Jacobian is re-evaluated if |Ds|_WRMS does not
+/// decrease fast enough to drop below 1 within the remaining iterations.
+///
 /// The state tolerance abstolS therefore applies to all state-related quantities, while the multiplier tolerance
 /// abstolL applies only to the multiplier update. Both tests are limited by round-off: |C| cannot drop below about
 /// eps*|q| (with eps the machine precision and q the generalized coordinates), |R| cannot drop below about
