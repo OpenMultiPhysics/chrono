@@ -32,6 +32,7 @@ SET(TESTS
     utest_CH_link_lock_clearance
     utest_CH_external_dynamics
     utest_CH_hydraulic_actuator
+    utest_CH_feeder
 )
 
 if(CH_ENABLE_MODULE_PARDISO_MKL)
