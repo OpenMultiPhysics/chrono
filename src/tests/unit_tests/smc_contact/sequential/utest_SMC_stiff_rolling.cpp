@@ -76,11 +76,8 @@ TEST_P(StiffRollingTest, rolling_under_torque) {
 
     double v = body->GetPosDt().x();
     std::cout << (stiff ? "stiff" : "explicit") << " contact: speed after 1 s " << v << "  (" << v0 - a << ")\n";
-    // With stiff contact, the force is evaluated at contact points fixed to the objects, which turn with the rolling
-    // sphere during the step; this weakens the braking by a few percent.
-    double tol = stiff ? 0.05 : 0.01;
-    ASSERT_NEAR(v, v0 - a, tol * (v0 - a));
-    ASSERT_NEAR(-body->GetAngVelParent().z() * R, v0 - a, 2 * tol * (v0 - a));
+    ASSERT_NEAR(v, v0 - a, 0.01 * (v0 - a));
+    ASSERT_NEAR(-body->GetAngVelParent().z() * R, v0 - a, 0.02 * (v0 - a));
 }
 
 TEST_P(StiffRollingTest, spinning_pair) {
