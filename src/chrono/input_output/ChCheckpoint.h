@@ -19,6 +19,7 @@
 #ifndef CH_CHECKPOINT_H
 #define CH_CHECKPOINT_H
 
+#include <iosfwd>
 #include <vector>
 #include <string>
 
@@ -62,6 +63,19 @@ namespace chrono {
 ///   cp.Load(time, components);
 ///   ...
 ///   </pre>
+///
+/// A checkpoint can also be kept in memory, without a disk file, by using WriteStream and ReadStream with a string
+/// stream. For example, to repeatedly roll back a system to a saved state, call:
+///   <pre>
+///   std::stringstream stream;
+///   cp1.Save(sys);
+///   cp1.WriteStream(stream);
+///   ...
+///   stream.clear();
+///   stream.seekg(0);
+///   cp2.ReadStream(stream);
+///   cp2.Load(sys);
+///   </pre>
 class ChApi ChCheckpoint {
   public:
     /// Checkpoint output format.
@@ -101,6 +115,17 @@ class ChApi ChCheckpoint {
 
     /// Write the checkpoint database to a disk file with the specified name.
     virtual void WriteFile(const std::string& filename) = 0;
+
+    /// Read the checkpoint from the specified input stream, starting at its current position.
+    /// The stream must contain a checkpoint written with WriteStream or WriteFile. Any data previously saved to or
+    /// read into this checkpoint database is replaced.
+    /// The default implementation throws, for checkpoint formats without stream support.
+    virtual void ReadStream(std::istream& is);
+
+    /// Write the checkpoint database to the specified output stream, at its current position.
+    /// The output is identical to the contents of a file written with WriteFile.
+    /// The default implementation throws, for checkpoint formats without stream support.
+    virtual void WriteStream(std::ostream& os);
 
     // ---------------
     // Print utilities

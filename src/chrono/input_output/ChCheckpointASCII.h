@@ -42,6 +42,9 @@ class ChApi ChCheckpointASCII : public ChCheckpoint {
     virtual void ReadFile(const std::string& filename) override;
     virtual void WriteFile(const std::string& filename) override;
 
+    virtual void ReadStream(std::istream& is) override;
+    virtual void WriteStream(std::ostream& os) override;
+
   private:
     // Checkpoint export functions
 
@@ -94,8 +97,8 @@ class ChApi ChCheckpointASCII : public ChCheckpoint {
     static ChCheckpointReader ParseBlock(const std::string& line);
 
     ChWriterCSV m_csv;             ///< output checkpoint CSV
-    bool m_file_read;              ///< true if the checkpoint was read from a file
-    std::istringstream m_istream;  ///< checkpoint data read from file
+    bool m_file_read;              ///< true if the checkpoint was read from a file or stream
+    std::istringstream m_istream;  ///< checkpoint data read from file or stream
 
     size_t m_np;  ///< number of position-level states
     size_t m_nv;  ///< number of velocity-level states
