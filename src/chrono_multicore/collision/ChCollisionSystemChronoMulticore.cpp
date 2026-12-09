@@ -57,6 +57,9 @@ void ChCollisionSystemChronoMulticore::PreProcess() {
     cd_data->state_data.num_rigid_bodies = data_manager->num_rigid_bodies;
     cd_data->state_data.num_particles = data_manager->num_particles;
 
+    // Refresh the body IDs of the collision shapes if bodies were removed
+    UpdateShapeBodyIDs();
+
     // Set 3-dof particle properties
     if (data_manager->node_container) {
         cd_data->p_kernel_radius = data_manager->node_container->kernel_radius;
