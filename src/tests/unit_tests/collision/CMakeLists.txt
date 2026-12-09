@@ -7,6 +7,7 @@ set(TESTS
     utest_COLL_rounded_shapes
     utest_COLL_bullet_mesh_frame
     utest_COLL_bullet_eff_radius
+    utest_COLL_bullet_mesh_features
 )
 
 if (CHRONO_THRUST_FOUND)
