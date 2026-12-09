@@ -34,6 +34,12 @@ jobs:
       - name: Checkout Chrono
         uses: actions/checkout@v4
 
+      # SEA-Stack (hydrodynamics libraries of Chrono::FSI-TDPF); the other submodules are not needed
+      - name: Checkout SEA-Stack
+        run: |
+          git submodule update --init --depth 1 src/chrono_thirdparty/SEA-Stack
+          test -f src/chrono_thirdparty/SEA-Stack/libs/hydro/CMakeLists.txt
+
       # ---- System dependencies ----------------------------------------------------------------
       - name: Dependencies (Linux)
         if: runner.os == 'Linux'
@@ -53,9 +59,22 @@ jobs:
             echo "::warning::oneMKL not available, Chrono::PardisoMKL will not be built"
           fi
 
+      # HDF5 with its C++ library (Chrono::FSI-TDPF reads hydrodynamic data files). conda-forge package on Linux and
+      # Windows: libraries, headers and CMake package. It is the build that other conda-forge packages (e.g. Cantera)
+      # bring along, so that a single HDF5 library is loaded into a process
+      - name: Install HDF5 (Linux)
+        if: runner.os == 'Linux'
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: hdf5
+          create-args: hdf5
+          micromamba-root-path: ${{ runner.temp }}/micromamba
+          cache-environment: true
+          init-shell: none
+
       - name: Dependencies (macOS)
         if: runner.os == 'macOS'
-        run: brew install cmake ninja eigen libomp
+        run: brew install cmake ninja eigen libomp hdf5
 
       - name: Dependencies (Windows)
         if: runner.os == 'Windows'
@@ -76,13 +95,14 @@ jobs:
         run: |
           "$VCPKG_INSTALLATION_ROOT/vcpkg" install eigen3 --triplet x64-windows
 
-      # Intel oneMKL for Chrono::PardisoMKL (conda-forge package: headers, import libs, DLLs, CMake config)
-      - name: Install oneMKL (Windows)
+      # Intel oneMKL for Chrono::PardisoMKL and HDF5 for Chrono::FSI-TDPF (conda-forge packages: headers, import libs,
+      # DLLs, CMake config)
+      - name: Install oneMKL and HDF5 (Windows)
         if: runner.os == 'Windows'
         uses: mamba-org/setup-micromamba@v2
         with:
           environment-name: mkl
-          create-args: mkl-devel
+          create-args: mkl-devel hdf5
           micromamba-root-path: ${{ runner.temp }}/micromamba
           cache-environment: true
           init-shell: none
@@ -176,12 +196,38 @@ jobs:
                   -DOpenMP_CXX_LIB_NAMES=omp -DOpenMP_C_LIB_NAMES=omp -DOpenMP_omp_LIBRARY="$LIBOMP/lib/libomp.dylib")
           fi
 
-          # Chrono::Multicore (OpenMP + Thrust); required by OpenMultiPhysics
+          # Chrono::FSI-TDPF (HDF5 + SEA-Stack), built into every package. HDF5 comes from Homebrew (macOS) or from
+          # the conda-forge environment created above (Linux, Windows)
+          case "${{ runner.os }}" in
+            Linux)   HDF5_PREFIX="$RUNNER_TEMP/micromamba/envs/hdf5" ;;
+            Windows) HDF5_PREFIX="$RUNNER_TEMP/micromamba/envs/mkl/Library" ;;
+            macOS)   HDF5_PREFIX="$(brew --prefix hdf5)" ;;
+          esac
+          HDF5_CFG="$(find -L "$HDF5_PREFIX" -maxdepth 5 -iname 'hdf5-config.cmake' | head -1)"
+          [ -n "$HDF5_CFG" ] || { echo "::error::hdf5-config.cmake not found under $HDF5_PREFIX"; exit 1; }
+          HDF5_CFG="$(dirname "$HDF5_CFG")"
+          if command -v cygpath >/dev/null; then HDF5_CFG="$(cygpath -m "$HDF5_CFG")"; fi
+          echo "== HDF5 CMake package: $HDF5_CFG"
+          OPT+=(-DCH_ENABLE_HDF5=ON -DHDF5_DIR="$HDF5_CFG"
+                -DCH_ENABLE_MODULE_FSI=ON -DCH_ENABLE_MODULE_FSI_TDPF=ON -DCH_ENABLE_MODULE_FSI_SPH=OFF)
+
+          # Chrono::Multicore (OpenMP + Thrust), built into every package
           OPT+=(-DCH_ENABLE_MODULE_MULTICORE=ON -DCH_ENABLE_OPENMP=ON -DThrust_ROOT="$THRUST_DIR" -DTHRUST_INCLUDE_DIR="$THRUST_DIR")
 
           # Bullet collision in double precision: the single-precision GJK narrowphase loses accuracy for elongated or
-          # metre-sized curved shapes; required by OpenMultiPhysics
+          # metre-sized curved shapes; built into every package
           OPT+=(-DCH_USE_BULLET_DOUBLE=ON)
+
+          # Eigen: EIGEN_MPL2_ONLY keeps the non-MPL2 parts of older Eigen releases out of every translation unit. It is a
+          # compile definition set by a CMake file that each project() call includes, so CMAKE_CXX_FLAGS stay untouched.
+          # Chrono uses SparseLU / SparseQR with COLAMDOrdering only (MPL-2.0).
+          EIGEN_INC="$RUNNER_TEMP/eigen_mpl2_only.cmake"
+          echo 'add_compile_definitions(EIGEN_MPL2_ONLY)' > "$EIGEN_INC"
+          if command -v cygpath >/dev/null; then EIGEN_INC="$(cygpath -m "$EIGEN_INC")"; fi
+          OPT+=(-DCMAKE_PROJECT_INCLUDE="$EIGEN_INC")
+
+          # SEA-Stack's mooring module links MoorDyn (GPLv3): keep it out of the SEA-Stack libraries of Chrono::FSI-TDPF
+          OPT+=(-DSEASTACK_ENABLE_MOORING=OFF)
 
           cmake -S . -B build "${OPT[@]}" \
             -DCMAKE_BUILD_TYPE=Release \
@@ -214,10 +260,17 @@ jobs:
             grep -Eqi 'Chrono_PARDISOMKL_AVAILABLE[[:space:]]+(ON|TRUE|1)\b' "$CFG" \
               || { echo "::error::Chrono::PardisoMKL missing from the installed package"; exit 1; }
           fi
+          # every package must ship Chrono::FSI-TDPF (CMake disables it with a warning when HDF5 or SEA-Stack is missing)
+          grep -Eqi 'Chrono_FSI_TDPF_AVAILABLE[[:space:]]+(ON|TRUE|1)\b' "$CFG" \
+            || { echo "::error::Chrono::FSI-TDPF missing from the installed package"; exit 1; }
           # every package must be built with double-precision Bullet collision; the option is not recorded in the
           # installed files, so a marker file tells the consumer (OpenMultiPhysics checks it after the download)
           grep -q '^CH_USE_BULLET_DOUBLE:BOOL=ON' build/CMakeCache.txt \
             || { echo "::error::Chrono was configured without CH_USE_BULLET_DOUBLE=ON"; exit 1; }
+          # MoorDyn (GPLv3) must not be part of the package
+          if grep -Eqi '^SEASTACK_ENABLE_MOORING(:[A-Z]+)?=(ON|TRUE|YES|Y|1)$' build/CMakeCache.txt; then
+            echo "::error::SEASTACK_ENABLE_MOORING is ON: MoorDyn is GPLv3"; exit 1
+          fi
           mkdir -p install/share/chrono
           echo "CH_USE_BULLET_DOUBLE=ON" > install/share/chrono/build_options.txt
 
@@ -227,7 +280,7 @@ jobs:
           PREFIX="$GITHUB_WORKSPACE/install"
 
           # Ensure all exported target include directories exist
-          for d in chrono chrono_modal chrono_vehicle chrono_models/vehicle chrono_peridynamics chrono_pardisomkl chrono_multicore; do
+          for d in chrono chrono_modal chrono_vehicle chrono_models/vehicle chrono_peridynamics chrono_pardisomkl chrono_multicore chrono_fsi; do
             mkdir -p "$PREFIX/include/$d"
           done
 
@@ -245,13 +298,32 @@ jobs:
           # Prune unused large datasets to reduce archive size (~1.1 GB -> ~100 MB)
           for d in "$PREFIX/data" "$PREFIX/share/chrono/data"; do
             if [ -d "$d" ]; then
-              rm -rf "$d"/sensor "$d"/robot "$d"/fsi-tdpf "$d"/fsi-sph "$d"/synchrono "$d"/vsg "$d"/testing "$d"/cosimulation "$d"/models "$d"/solidworks
+              rm -rf "$d"/sensor "$d"/robot "$d"/fsi-sph "$d"/synchrono "$d"/vsg "$d"/testing "$d"/cosimulation "$d"/models "$d"/solidworks
               rm -rf "$d"/vehicle/cosim "$d"/vehicle/fmi "$d"/vehicle/joystick
+              # keep the smallest FSI-TDPF data set (sphere), drop the others
+              if [ -d "$d/fsi-tdpf" ]; then
+                find "$d/fsi-tdpf" -mindepth 1 -maxdepth 1 ! -name sphere_5.0 -exec rm -rf {} +
+              fi
             fi
           done
 
           # Include license
           [ -f LICENSE ] && cp LICENSE "$PREFIX/LICENSE-chrono"
+
+          # Notices of what the libraries link: SEA-Stack (MIT; its libraries are linked statically into Chrono_fsitdpf) and
+          # HDF5 (the libraries are not part of this package; the license text is of the version that was linked)
+          mkdir -p "$PREFIX/licenses/seastack" "$PREFIX/licenses/hdf5"
+          cp src/chrono_thirdparty/SEA-Stack/LICENSE src/chrono_thirdparty/SEA-Stack/THIRD_PARTY_NOTICES.txt "$PREFIX/licenses/seastack/"
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            HDF5_LIC_SRC="$(brew --prefix hdf5)"
+            HDF5_LIC_FILES="$(find -L "$HDF5_LIC_SRC" -maxdepth 2 -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' \))"
+          else
+            # conda-forge keeps the license files of a package in <pkgs>/<package>-<version>-<build>/info/licenses
+            HDF5_LIC_FILES="$(find "$RUNNER_TEMP/micromamba" -path '*/pkgs/hdf5-*/info/licenses/*' -type f)"
+          fi
+          [ -n "$HDF5_LIC_FILES" ] || { echo "::error::HDF5 license file not found"; exit 1; }
+          # all of them: HDF5 ships more than one license text (e.g. COPYING and COPYING_LBNL_HDF5)
+          printf '%s\n' "$HDF5_LIC_FILES" | while IFS= read -r f; do cp "$f" "$PREFIX/licenses/hdf5/"; done
 
           PKG_FILE="$RUNNER_TEMP/chrono-${{ matrix.name }}.${{ matrix.ext }}"
           WIN_PKG_FILE="$PKG_FILE"
