@@ -56,6 +56,10 @@ class ChApiPeridynamics ChMatterDataPerBondBBimplicit : public ChMatterDataPerBo
 /// The Poisson ratio is always 1/4 and cannot be set otherwise, as in general for bond-based
 /// elasticity models. Having a fixed Poisson ration can be a limitation, but the positive
 /// note is that this material is computationally-efficient.
+/// Note: the compliance and the right-hand side of the bond constraints are set up for a timestepper that solves
+/// once per step for the total constraint impulses, with constraint scaling c = 1/h, that is EULER_IMPLICIT_LINEARIZED
+/// or EULER_IMPLICIT_PROJECTED. With timesteppers that iterate on increments of the constraint forces or use a
+/// different scaling (HHT, EULER_IMPLICIT, NEWMARK) the bond stiffness and damping are not reproduced.
 class ChApiPeridynamics ChMatterPeriBBimplicit
     : public ChMatterPeri<ChMatterDataPerNode, ChMatterDataPerBondBBimplicit> {
   public:

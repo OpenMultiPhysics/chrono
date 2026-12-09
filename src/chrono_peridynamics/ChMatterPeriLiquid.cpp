@@ -29,7 +29,8 @@ CH_FACTORY_REGISTER(ChMatterPeriLiquid)
 void ChMatterPeriLiquid::ComputeForces() {
     // 1- Per-node initialization
     for (auto& node : this->nodes) {
-        node.second.density = 0;
+        // self contribution to the density summation
+        node.second.density = node.first->GetMass() * W_poly6(0, node.first->GetHorizonRadius());
         node.second.pressure = 0;
         node.first->is_fluid = true;  // this forces continuous collision proximity search
     }
@@ -48,8 +49,8 @@ void ChMatterPeriLiquid::ComputeForces() {
 
         double W_k_poly6 = W_poly6(dist_BA, mbond.nodeA->GetHorizonRadius());
 
-        nodeA_data.density += mbond.nodeA->GetMass() * W_k_poly6;
-        nodeB_data.density += mbond.nodeB->GetMass() * W_k_poly6;
+        nodeA_data.density += mbond.nodeB->GetMass() * W_k_poly6;
+        nodeB_data.density += mbond.nodeA->GetMass() * W_k_poly6;
     }
 
     // 3- Per-node volume and pressure computation
@@ -83,17 +84,19 @@ void ChMatterPeriLiquid::ComputeForces() {
 
         double avg_press = 0.5 * (nodeA_data.pressure + nodeB_data.pressure);
 
+        // F_peridyn is a force: equal and opposite pair forces, -V_A V_B p grad_A(W)
         ChVector3d pressureForceA = W_k_press * mbond.nodeA->volume * avg_press * mbond.nodeB->volume;
-        mbond.nodeA->F_peridyn += pressureForceA / mbond.nodeA->volume;
-        mbond.nodeB->F_peridyn -= pressureForceA / mbond.nodeB->volume;
+        mbond.nodeA->F_peridyn += pressureForceA;
+        mbond.nodeB->F_peridyn -= pressureForceA;
 
         // increment viscous forces..
         double W_k_visc = W_sq_visco(dist_BA, mbond.nodeA->GetHorizonRadius());
-        ChVector3d velBA = mbond.nodeA->GetPosDt() - mbond.nodeB->GetPosDt();
+        ChVector3d velAB = mbond.nodeB->GetPosDt() - mbond.nodeA->GetPosDt();
 
-        ChVector3d viscforceBA = velBA * (mbond.nodeA->volume * this->viscosity * mbond.nodeA->volume * W_k_visc);
-        mbond.nodeA->F_peridyn += viscforceBA / mbond.nodeA->volume;
-        mbond.nodeB->F_peridyn -= viscforceBA / mbond.nodeB->volume;
+        // viscous pair force on A, mu V_A V_B (v_B - v_A) laplacian(W), opposes the relative velocity
+        ChVector3d viscforceA = velAB * (mbond.nodeA->volume * this->viscosity * mbond.nodeB->volume * W_k_visc);
+        mbond.nodeA->F_peridyn += viscforceA;
+        mbond.nodeB->F_peridyn -= viscforceA;
     }
 }
 
