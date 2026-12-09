@@ -31,6 +31,7 @@ set(TESTS
     utest_FEA_loads_fixed_nodes
     utest_FEA_bushing_plastic
     utest_FEA_ANCFshell_3423_jacobian
+    utest_FEA_hexa20_patch
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
