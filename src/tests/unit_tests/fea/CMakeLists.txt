@@ -52,6 +52,7 @@ if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
     utest_FEA_multiphysics_elements
     utest_FEA_field_face_elements
     utest_FEA_thermo_deformation
+    utest_FEA_plastic_j2
   )
 endif()
 
