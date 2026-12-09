@@ -12,6 +12,9 @@
 // Authors: Alessandro Tasora
 // =============================================================================
 
+#include <algorithm>
+#include <cmath>
+
 #include "chrono/fea/ChLinkBeamIGAFrame.h"
 #include "chrono/physics/ChSystem.h"
 
@@ -40,12 +43,13 @@ void ChLinkBeamIGAFrame::UpdateNodes() {
     // fetch the element and the tau
     this->tau = 0;
     this->active_element = 0;
-    int nnodes = (int)this->m_nodes.size();
     ChVector3d point = VNULL;
     ChVector3d goodpoint = VNULL;
-    ChVectorDynamic<> N(nnodes);
-    int nsamples = 6;  //// TODO  search via NR
+    int nsamples = 6;
     double mdist = 1e30;
+    size_t best_iel = 0;
+    double best_u = 0;
+    int best_ip = 0;
     ChVector3d absoutlet = this->m_body->TransformPointLocalToParent(this->m_csys.pos);
 
     for (size_t iel = 0; iel < m_beams.size(); ++iel) {
@@ -60,10 +64,93 @@ void ChLinkBeamIGAFrame::UpdateNodes() {
             double trydist = (point - absoutlet).Length();
             if (trydist < mdist) {
                 mdist = trydist;
-                this->tau = u;
-                this->active_element = iel;
+                best_u = u;
+                best_iel = iel;
+                best_ip = ip;
                 goodpoint = point;
             }
+        }
+    }
+
+    auto refine_on_element = [&](size_t iel, double u_init, double& u_out, ChVector3d& p_out, double& dist_out) {
+        double u1 = m_beams[iel]->GetU1();
+        double u2 = m_beams[iel]->GetU2();
+        const auto& el_nodes = m_beams[iel]->GetNodes();
+        const auto& el_knots = m_beams[iel]->GetKnotSequence();
+        int nn = (int)el_nodes.size();
+        ChMatrixDynamic<> DN(2, nn);
+        auto eval_at = [&](double u, ChVector3d& r, ChVector3d& dr) {
+            ChBasisToolsBSpline::BasisEvaluateDeriv(this->order, this->order, u, el_knots, DN);
+            r = VNULL;
+            dr = VNULL;
+            for (int i = 0; i < nn; ++i) {
+                const ChVector3d& p = el_nodes[i]->GetPos();
+                r += DN(0, i) * p;
+                dr += DN(1, i) * p;
+            }
+        };
+        double u = std::clamp(u_init, u1, u2);
+        ChVector3d r, dr;
+        eval_at(u, r, dr);
+        double d2 = (r - absoutlet).Length2();
+        double span = u2 - u1;
+        for (int iter = 0; iter < 12; ++iter) {
+            double denom = dr.Length2();
+            if (denom <= 1e-30)
+                break;
+            double du = -Vdot(r - absoutlet, dr) / denom;
+            if (std::abs(du) < 1e-12 * span)
+                break;
+            double alpha = 1.0;
+            bool accepted = false;
+            for (int ls = 0; ls < 8; ++ls) {
+                double u_try = std::clamp(u + alpha * du, u1, u2);
+                if (u_try == u)
+                    break;
+                ChVector3d r_try, dr_try;
+                eval_at(u_try, r_try, dr_try);
+                double d2_try = (r_try - absoutlet).Length2();
+                if (d2_try < d2) {
+                    u = u_try;
+                    r = r_try;
+                    dr = dr_try;
+                    d2 = d2_try;
+                    accepted = true;
+                    break;
+                }
+                alpha *= 0.5;
+            }
+            if (!accepted)
+                break;
+        }
+        u_out = u;
+        p_out = r;
+        dist_out = std::sqrt(d2);
+    };
+
+    refine_on_element(best_iel, best_u, this->tau, goodpoint, mdist);
+    this->active_element = best_iel;
+
+    if (best_ip == 0 && best_iel > 0) {
+        double u_adj, d_adj;
+        ChVector3d p_adj;
+        refine_on_element(best_iel - 1, m_beams[best_iel - 1]->GetU2(), u_adj, p_adj, d_adj);
+        if (d_adj < mdist) {
+            mdist = d_adj;
+            this->tau = u_adj;
+            this->active_element = best_iel - 1;
+            goodpoint = p_adj;
+        }
+    }
+    if (best_ip == nsamples - 1 && best_iel + 1 < m_beams.size()) {
+        double u_adj, d_adj;
+        ChVector3d p_adj;
+        refine_on_element(best_iel + 1, m_beams[best_iel + 1]->GetU1(), u_adj, p_adj, d_adj);
+        if (d_adj < mdist) {
+            mdist = d_adj;
+            this->tau = u_adj;
+            this->active_element = best_iel + 1;
+            goodpoint = p_adj;
         }
     }
     //// TEST
@@ -86,6 +173,9 @@ void ChLinkBeamIGAFrame::UpdateNodes() {
     // constraint1.SetVariables(mvars);
     constraint2.SetVariables(mvars);
     constraint3.SetVariables(mvars);
+
+    // Refresh constraint Jacobians after SetVariables zeroes Cq (needed before LoadResidual_CqL).
+    LoadConstraintJacobians();
 }
 
 int ChLinkBeamIGAFrame::Initialize(std::vector<std::shared_ptr<fea::ChElementBeamIGA>>& melements,
@@ -96,10 +186,10 @@ int ChLinkBeamIGAFrame::Initialize(std::vector<std::shared_ptr<fea::ChElementBea
     m_beams = melements;
     m_body = body;
 
-    UpdateNodes();
-
     ChVector3d pos_abs = pos ? *pos : m_body->GetPos();
     SetAttachPositionInAbsoluteCoords(pos_abs);
+
+    UpdateNodes();
 
     return true;
 }
@@ -172,8 +262,8 @@ void ChLinkBeamIGAFrame::IntLoadConstraint_C(const unsigned int off_L,  // offse
     }
     ////std::cout << "cres = " << cres << std::endl;
     ////Qc(off_L + 0) += cres.x();
-    ////Qc(off_L + 0) += cres.y();
-    ////Qc(off_L + 1) += cres.z();
+    Qc(off_L + 0) += cres.y();
+    Qc(off_L + 1) += cres.z();
 }
 
 void ChLinkBeamIGAFrame::IntToDescriptor(const unsigned int off_v,
