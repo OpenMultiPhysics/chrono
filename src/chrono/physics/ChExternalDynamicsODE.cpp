@@ -221,7 +221,10 @@ void ChExternalDynamicsODE::VariablesFbReset() {
 }
 
 void ChExternalDynamicsODE::VariablesFbLoadForces(double factor) {
-    m_variables->Force() = m_rhs;
+    if (!IsActive())
+        return;
+
+    m_variables->Force() += factor * m_rhs;
 }
 
 void ChExternalDynamicsODE::VariablesQbLoadSpeed() {
