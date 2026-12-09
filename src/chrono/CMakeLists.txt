@@ -516,6 +516,7 @@ set(Chrono_fea_constraints_SOURCES
     fea/ChLinkNodeNode.cpp
     fea/ChLinkNodeFace.cpp
     fea/ChLinkBeamIGAFrame.cpp
+    fea/ChLinkNodeSetFrameRigid.cpp
     )
 set(Chrono_fea_constraints_HEADERS
     fea/ChLinkNodeFrame.h
@@ -523,6 +524,7 @@ set(Chrono_fea_constraints_HEADERS
     fea/ChLinkNodeNode.h
     fea/ChLinkNodeFace.h
     fea/ChLinkBeamIGAFrame.h
+    fea/ChLinkNodeSetFrameRigid.h
     )
 source_group(fea\\constraints FILES ${Chrono_fea_constraints_SOURCES} ${Chrono_fea_constraints_HEADERS})
 
