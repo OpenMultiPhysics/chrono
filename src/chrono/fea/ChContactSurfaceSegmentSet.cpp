@@ -106,8 +106,10 @@ void ChContactSegmentXYZ::ContactForceLoadResidual_F(const ChVector3d& F,
     double s2 = ComputeUfromP(abs_point);
     double s1 = 1 - s2;
 
-    R.segment(m_nodes[0]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s1;
-    R.segment(m_nodes[1]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s2;
+    if (!m_nodes[0]->IsFixed())
+        R.segment(m_nodes[0]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s1;
+    if (!m_nodes[1]->IsFixed())
+        R.segment(m_nodes[1]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s2;
 }
 
 void ChContactSegmentXYZ::ContactComputeQ(const ChVector3d& F,
@@ -188,7 +190,7 @@ ChContactSegmentXYZRot::ChContactSegmentXYZRot(const std::array<std::shared_ptr<
       m_container(container) {
     // Load contactable variables list
     m_contactable_variables.push_back(&m_nodes[0]->Variables());
-    m_contactable_variables.push_back(&m_nodes[0]->Variables());
+    m_contactable_variables.push_back(&m_nodes[1]->Variables());
 }
 
 void ChContactSegmentXYZRot::ContactableGetStateBlockPosLevel(ChState& x) {
@@ -252,14 +254,16 @@ void ChContactSegmentXYZRot::ContactForceLoadResidual_F(const ChVector3d& F,
     double s2 = ComputeUfromP(abs_point);
     double s1 = 1 - s2;
 
-    R.segment(m_nodes[0]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s1;
-    R.segment(m_nodes[1]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s2;
+    if (!m_nodes[0]->IsFixed())
+        R.segment(m_nodes[0]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s1;
+    if (!m_nodes[1]->IsFixed())
+        R.segment(m_nodes[1]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s2;
 
     if (!T.IsNull()) {
-        R.segment(m_nodes[0]->NodeGetOffsetVelLevel() + 3, 3) +=
-            (m_nodes[0]->TransformDirectionParentToLocal(T * s1)).eigen();
-        R.segment(m_nodes[1]->NodeGetOffsetVelLevel() + 3, 3) +=
-            (m_nodes[1]->TransformDirectionParentToLocal(T * s2)).eigen();
+        if (!m_nodes[0]->IsFixed())
+            R.segment(m_nodes[0]->NodeGetOffsetVelLevel() + 3, 3) += (m_nodes[0]->TransformDirectionParentToLocal(T * s1)).eigen();
+        if (!m_nodes[1]->IsFixed())
+            R.segment(m_nodes[1]->NodeGetOffsetVelLevel() + 3, 3) += (m_nodes[1]->TransformDirectionParentToLocal(T * s2)).eigen();
     }
 }
 

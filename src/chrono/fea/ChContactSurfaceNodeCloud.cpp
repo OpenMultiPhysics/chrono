@@ -34,7 +34,8 @@ void ChContactNodeXYZ::ContactForceLoadResidual_F(const ChVector3d& F,
                                                   const ChVector3d& T,
                                                   const ChVector3d& abs_point,
                                                   ChVectorDynamic<>& R) {
-    R.segment(m_node->NodeGetOffsetVelLevel(), 3) += F.eigen();
+    if (!m_node->IsFixed())
+        R.segment(m_node->NodeGetOffsetVelLevel(), 3) += F.eigen();
 }
 
 void ChContactNodeXYZ::ComputeJacobianForContactPart(const ChVector3d& abs_point,
@@ -75,7 +76,8 @@ void ChContactNodeXYZRot::ContactForceLoadResidual_F(const ChVector3d& F,
                                                      const ChVector3d& T,
                                                      const ChVector3d& abs_point,
                                                      ChVectorDynamic<>& R) {
-    R.segment(m_node->NodeGetOffsetVelLevel(), 3) += F.eigen();
+    if (!m_node->IsFixed())
+        R.segment(m_node->NodeGetOffsetVelLevel(), 3) += F.eigen();
 }
 
 void ChContactNodeXYZRot::ComputeJacobianForContactPart(const ChVector3d& abs_point,
@@ -126,7 +128,8 @@ ChContactNodeFieldXYZ::ChContactNodeFieldXYZ(ChFieldDataPos3D* nodedata,
 }
 
 void ChContactNodeFieldXYZ::ContactForceLoadResidual_F(const ChVector3d& F, const ChVector3d& T, const ChVector3d& abs_point, ChVectorDynamic<>& R) {
-    R.segment(m_field_data->DataGetOffsetVelLevel(), 3) += F.eigen();
+    if (!m_field_data->IsFixed())
+        R.segment(m_field_data->DataGetOffsetVelLevel(), 3) += F.eigen();
 }
 
 void ChContactNodeFieldXYZ::ComputeJacobianForContactPart(const ChVector3d& abs_point,
@@ -139,9 +142,9 @@ void ChContactNodeFieldXYZ::ComputeJacobianForContactPart(const ChVector3d& abs_
     if (!second)
         Jx1 *= -1;
 
-    auto tuple_N = static_cast<ChConstraintTuple_1vars<6>*>(jacobian_tuple_N);
-    auto tuple_U = static_cast<ChConstraintTuple_1vars<6>*>(jacobian_tuple_U);
-    auto tuple_V = static_cast<ChConstraintTuple_1vars<6>*>(jacobian_tuple_V);
+    auto tuple_N = static_cast<ChConstraintTuple_1vars<3>*>(jacobian_tuple_N);
+    auto tuple_U = static_cast<ChConstraintTuple_1vars<3>*>(jacobian_tuple_U);
+    auto tuple_V = static_cast<ChConstraintTuple_1vars<3>*>(jacobian_tuple_V);
 
     tuple_N->Cq1().segment(0, 3) = Jx1.row(0);
     tuple_U->Cq1().segment(0, 3) = Jx1.row(1);
