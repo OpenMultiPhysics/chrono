@@ -39,9 +39,7 @@ private:
     double kappa;
 
 public:
-    ChMaterial3DStressOgden() {
- 
-    }
+    ChMaterial3DStressOgden() : kappa(0) {}
 
     virtual ~ChMaterial3DStressOgden() {}
 
@@ -75,6 +73,18 @@ public:
         this->CoefficientsMu() = {G0 / 2.0, -G0 / 2.0};
         this->CoefficientsAlpha() = {2, -2};
         this->SetKappa(E / (3 * (1.0 - 2.0 * nu)));
+    }
+
+    /// Initialize {alpha, mu} parameters of this material as the Mooney-Rivlin model with the deviatoric strain energy
+    /// W = C10 * (I1_bar - 3) + C01 * (I2_bar - 3), that is the two-term Ogden model with alpha = {2, -2} and
+    /// mu = {2 * C10, -2 * C01}. The small-strain shear modulus is 2 * (C10 + C01).
+    void SetAsMooneyRivlin(double C10,  ///< first Mooney-Rivlin coefficient
+                           double C01,  ///< second Mooney-Rivlin coefficient
+                           double bulk  ///< bulk modulus kappa
+    ) {
+        this->CoefficientsMu() = {2.0 * C10, -2.0 * C01};
+        this->CoefficientsAlpha() = {2, -2};
+        this->SetKappa(bulk);
     }
 
     //  CONSTITUTIVE LAW
