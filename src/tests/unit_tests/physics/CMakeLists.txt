@@ -28,6 +28,7 @@ SET(TESTS
     utest_CH_elastic_gear
     utest_CH_pulley
     utest_CH_link_lock_gear
+    utest_CH_link_lock_limit
 )
 
 if(CH_ENABLE_MODULE_PARDISO_MKL)
