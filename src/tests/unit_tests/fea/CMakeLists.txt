@@ -37,6 +37,7 @@ if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
     utest_FEA_domain_deformation
     utest_FEA_field_data_acceleration
     utest_FEA_thermal_convection
+    utest_FEA_multiphysics_elements
   )
 endif()
 
