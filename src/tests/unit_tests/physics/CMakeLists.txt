@@ -35,6 +35,7 @@ SET(TESTS
     utest_CH_feeder
     utest_CH_nsc_restitution
     utest_CH_smc_restitution
+    utest_CH_smc_stiff_contact
 )
 
 if(CH_ENABLE_MODULE_PARDISO_MKL)
