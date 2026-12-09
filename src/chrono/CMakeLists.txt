@@ -119,6 +119,7 @@ set(Chrono_physics_SOURCES
     physics/ChModalAnalysis.cpp
     physics/ChModalAnalysisUndamped.cpp
     physics/ChModalAnalysisDamped.cpp
+    physics/ChBucklingAnalysis.cpp
     )
 set(Chrono_physics_HEADERS
     physics/ChBodyFrame.h
@@ -148,6 +149,7 @@ set(Chrono_physics_HEADERS
     physics/ChModalAnalysis.h
     physics/ChModalAnalysisUndamped.h
     physics/ChModalAnalysisDamped.h
+    physics/ChBucklingAnalysis.h
     )
 source_group(physics FILES ${Chrono_physics_SOURCES} ${Chrono_physics_HEADERS})
 
