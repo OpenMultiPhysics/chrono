@@ -20,8 +20,7 @@ namespace chrono {
 CH_FACTORY_REGISTER(ChLinkLockBrake)
 
 
-ChLinkLockBrake::ChLinkLockBrake()
-    : brake_torque(0), stick_ratio(1.1), brake_mode(Mode::ROTATION), last_dir(0), must_stick(false) {
+ChLinkLockBrake::ChLinkLockBrake() : brake_torque(0), stick_ratio(1.1), brake_mode(Mode::ROTATION), last_dir(-1), must_stick(false) {
     // Mask: initialize our LinkMaskLF (lock formulation mask)
     mask.SetLockMask(false, false, false, false, false, false, false);
     BuildLink();
@@ -44,6 +43,8 @@ void ChLinkLockBrake::SetBrakeMode(Mode mmode) {
         mask.Constr_E3().SetMode(ChConstraint::Mode::FREE);
         mask.Constr_X().SetMode(ChConstraint::Mode::FREE);
         BuildLink();
+        must_stick = false;
+        last_dir = -1;
     }
 }
 
@@ -53,63 +54,90 @@ void ChLinkLockBrake::SetDisabled(bool mdis) {
     mask.Constr_E3().SetMode(ChConstraint::Mode::FREE);
     mask.Constr_X().SetMode(ChConstraint::Mode::FREE);
     BuildLink();
+    must_stick = false;
 }
 
-// Update forces: if not sticked, apply torque
+// Switch between sticking and sliding. This is done here, at the beginning of a step and before the system counts the
+// constraints, so that the number of constraints does not change while the time stepper iterates within a step.
+void ChLinkLockBrake::Setup() {
+    ChLinkLock::Setup();
+
+    if (!marker1 || !marker2)
+        return;
+
+    // Relative position and speed at the current state (the link may not have been updated yet, as at the first step)
+    marker1->UpdateState();
+    marker2->UpdateState();
+    UpdateRelMarkerCoords();
+
+    ChConstraintTwoBodies& constraint = (brake_mode == Mode::ROTATION) ? mask.Constr_E3() : mask.Constr_X();
+    bool can_stick = brake_torque != 0 && stick_ratio > 1.0;
+
+    if (must_stick) {
+        // Sticking: release when the reaction (the one acting on body 2) exceeds the static torque or force in two
+        // consecutive steps, in the same direction. One step is not enough: the reaction of the first step after
+        // sticking includes the impulse that cancels the residual relative speed, and with time steppers that impose
+        // the constraints at position level (HHT, Newmark) this impulse alternates in sign over the following steps.
+        double reaction = (brake_mode == Mode::ROTATION) ? react_torque.z() : react_force.x();
+        int excess_dir = -1;
+        if (std::abs(reaction) > stick_ratio * std::abs(brake_torque))
+            excess_dir = (reaction > 0) ? 1 : 0;
+        bool release = !can_stick || (excess_dir != -1 && excess_dir == last_dir);
+        last_dir = excess_dir;
+        if (release) {
+            constraint.SetMode(ChConstraint::Mode::FREE);
+            BuildLink();
+            must_stick = false;
+            // The relative speed is still zero: slide in the direction of the load carried by the constraint.
+            last_dir = (reaction > 0) ? 1 : ((reaction < 0) ? 0 : -1);
+            Update(GetChTime(), UpdateFlags::UPDATE_ALL_NO_VISUAL);
+        }
+        return;
+    }
+
+    // Sliding direction at the end of the last step
+    double speed = (brake_mode == Mode::ROTATION) ? relWvel.z() : relM_dt.pos.x();
+    int dir = (speed > 0) ? 1 : ((speed < 0) ? 0 : -1);
+
+    if (can_stick && (dir == -1 || (last_dir != -1 && dir != last_dir))) {
+        // The relative speed vanished or reversed during the last step: lock the relative rotation (translation) at
+        // its current value. The lock-formulation constraint drives the relative coordinate to zero, so the frame of
+        // marker 1 is moved to coincide with the current position about the Z axis (along the X axis) of marker 2.
+        if (brake_mode == Mode::ROTATION) {
+            double angle = 2 * std::atan2(relM.rot.e3(), relM.rot.e0());
+            marker1->ImposeRelativeTransform(ChFramed(marker1->GetPos(), Qcross(marker1->GetRot(), QuatFromAngleZ(-angle))));
+        } else {
+            ChVector3d shift = marker2->GetAbsFrame().GetRotMat().GetAxisX() * relM.pos.x();
+            marker1->ImposeAbsoluteTransform(ChFramed(marker1->GetAbsCoordsys().pos - shift, marker1->GetAbsCoordsys().rot));
+        }
+        constraint.SetMode(ChConstraint::Mode::LOCK);
+        BuildLink();
+        must_stick = true;
+        last_dir = -1;
+        Update(GetChTime(), UpdateFlags::UPDATE_ALL_NO_VISUAL);
+        return;
+    }
+
+    if (dir != -1)
+        last_dir = dir;
+}
+
+// Update forces: if not sticking, apply the brake torque (force) against the sliding direction found at the beginning
+// of the step. The direction is kept during the step, so that the force does not switch sign while the time stepper
+// iterates; a reversal of the relative speed is handled in Setup().
 void ChLinkLockBrake::UpdateForces(double time) {
     // First, inherit to parent class
     ChLinkLock::UpdateForces(time);
 
-    if (this->IsDisabled())
+    if (this->IsDisabled() || must_stick || brake_torque == 0 || last_dir == -1)
         return;
 
-    // then, if not sticking,
-    if (this->brake_torque) {
-        if (brake_mode == Mode::ROTATION) {
-            if (mask.Constr_E3().IsActive() == false) {
-                int mdir;
+    double force = (last_dir == 1) ? -brake_torque : brake_torque;
 
-                ChVector3d mv_torque = Vmul(VECT_Z, this->brake_torque);
-                mdir = 0;  // clockwise torque
-
-                if (Vdot(this->relWvel, mv_torque) > 0.0) {
-                    mv_torque = Vmul(mv_torque, -1.0);  // keep torque always opposed to ang speed.
-                    mdir = 1;                           // counterclockwise torque
-                }
-
-                if (mdir != this->last_dir)
-                    this->must_stick = true;
-                this->last_dir = mdir;
-
-                // +++ADD TO LINK TORQUE VECTOR
-                C_torque = Vadd(C_torque, mv_torque);
-            }
-        }
-        if (brake_mode == Mode::TRANSLATEX) {
-            if (mask.Constr_X().IsActive() == false) {
-                int mdir;
-
-                ChVector3d mv_force = Vmul(VECT_X, this->brake_torque);
-                mdir = 0;  // F-->  rear motion: frontfacing break force
-
-                if (this->relM_dt.pos.x() > 0.0) {
-                    mv_force = Vmul(mv_force, -1.0);  // break force always opposed to speed
-                    mdir = 1;                         // F<-- backfacing breakforce for front motion
-                }
-
-                if (mdir != this->last_dir)
-                    this->must_stick = true;
-                this->last_dir = mdir;
-
-                // +++ADD TO LINK TORQUE VECTOR
-                C_force = Vadd(C_force, mv_force);
-            }
-        }
-    }
-
-    // turn off sticking feature if stick ration not > 1.0
-    if (this->stick_ratio <= 1.0)
-        must_stick = false;
+    if (brake_mode == Mode::ROTATION)
+        C_torque = Vadd(C_torque, Vmul(VECT_Z, force));
+    else
+        C_force = Vadd(C_force, Vmul(VECT_X, force));
 }
 
 

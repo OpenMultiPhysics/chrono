@@ -24,6 +24,11 @@ namespace chrono {
 /// It could be used to represent also linear brakes.
 /// This constraint can behave also as a clutch.
 ///
+/// While sliding, the brake applies the brake torque (or force) against the relative motion about the Z axis (or
+/// along the X axis) of the link frame. When the relative speed reverses or vanishes, the brake sticks: the relative
+/// rotation (or translation) is locked at its current value until the reaction exceeds the static torque, i.e. the
+/// sticking coefficient times the brake torque. The stick-slip state is switched at the beginning of a time step.
+///
 ///  ***OBSOLETE***: consider using a ChLinkMotorRotation and add a ChShaftsClutch between shafts
 class ChApi ChLinkLockBrake : public ChLinkLock {
   public:
@@ -35,6 +40,9 @@ class ChApi ChLinkLockBrake : public ChLinkLock {
 
     /// "Virtual" copy constructor (covariant return type).
     virtual ChLinkLockBrake* Clone() const override { return new ChLinkLockBrake(*this); }
+
+    /// Switch between sticking and sliding, at the beginning of a step.
+    virtual void Setup() override;
 
     virtual void UpdateForces(double time) override;
 
@@ -66,8 +74,8 @@ class ChApi ChLinkLockBrake : public ChLinkLock {
 
     Mode brake_mode;  ///< default works as traditional rotating brake, but can also be linear, on x
 
-    int last_dir;     ///< 0= clockwise, 1= anticlockw.  -- internal
-    bool must_stick;  ///< if true, change DOF mask to add link -- internal
+    int last_dir;     ///< sliding direction (1= positive, 0= negative, -1= none), or direction of excess reaction while sticking -- internal
+    bool must_stick;  ///< true while the brake sticks (the relative DOF is locked) -- internal
 };
 
 CH_CLASS_VERSION(ChLinkLockBrake, 0)
