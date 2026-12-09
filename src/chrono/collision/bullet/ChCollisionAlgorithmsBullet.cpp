@@ -820,8 +820,9 @@ void cbtChTriangleShapeCollisionAlgorithm::processCollision(const cbtCollisionOb
     const double offset_A = triA->sphereswept_r() + bt_modelA->GetEnvelope();
     const double offset_B = triB->sphereswept_r() + bt_modelB->GetEnvelope();
 
-    const cbtTransform& cbt_transfA = triObj1Wrap->getCollisionObject()->getWorldTransform();
-    const cbtTransform& cbt_transfB = triObj2Wrap->getCollisionObject()->getWorldTransform();
+    // World transforms of the two triangle shapes (for a child of a compound shape, these include its frame)
+    const cbtTransform& cbt_transfA = triObj1Wrap->getWorldTransform();
+    const cbtTransform& cbt_transfB = triObj2Wrap->getWorldTransform();
     const cbtMatrix3x3& cbt_rotA = cbt_transfA.getBasis();
     const cbtMatrix3x3& cbt_rotB = cbt_transfB.getBasis();
     ChMatrix33<> rotA;
