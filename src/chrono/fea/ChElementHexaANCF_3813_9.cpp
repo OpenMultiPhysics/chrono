@@ -31,14 +31,35 @@ namespace fea {
 // Constructor
 // -----------------------------------------------------------------------------
 
-ChElementHexaANCF_3813_9::ChElementHexaANCF_3813_9() {
+ChElementHexaANCF_3813_9::ChElementHexaANCF_3813_9()
+    : m_DP_iterationNo(50),
+      m_DP_yield(1e-8),
+      m_DPCapBeta(0),
+      m_GaussScaling(0),
+      m_Alpha(0),
+      m_FrictionAngle(0),
+      m_DilatancyAngle(0),
+      m_DPHardening(1),
+      m_strain_form(StrainFormulation::GreenLagrange),
+      m_plast_form(PlasticityFormulation::J2),
+      m_Plasticity(false),
+      m_DP(false),
+      m_YieldStress(0),
+      m_HardeningSlope(0),
+      m_InteCounter(0),
+      m_DPVector_size(0) {
     m_nodes.resize(8);
 
     m_ddT.setZero();
     m_d_dt.setZero();
 
     m_Alpha_Plast.setZero();
+
+    // No initial plastic deformation: C_p^{-1} = I at all integration points
     m_CCPinv_Plast.setZero();
+    m_CCPinv_Plast.row(0).setOnes();
+    m_CCPinv_Plast.row(4).setOnes();
+    m_CCPinv_Plast.row(8).setOnes();
 
     m_DPVector1.setZero();
     m_DPVector2.setZero();
@@ -2891,6 +2912,12 @@ void ChElementHexaANCF_3813_9::CalcCoordDtMatrix(ChVectorN<double, 33>& dt) {
 // Return the interpolated value and derivative at alpha, using the table  m_DPVector1 / m_DPVector2.
 // It is assumed that the values in m_DPVector1 increase monotonically.
 void ChElementHexaANCF_3813_9::ComputeHardening(double alpha, double& val, double& der) {
+    // The interpolation needs at least two table points
+    if (m_DPVector_size < 2 || m_DPVector1.size() < m_DPVector_size || m_DPVector2.size() < m_DPVector_size)
+        throw std::invalid_argument(
+            "ChElementHexaANCF_3813_9: the Drucker-Prager-Cap formulation requires a hardening table with at least two "
+            "points (see SetDPVector1, SetDPVector2, SetDPVectorSize)");
+
     // Check if below the table range
     if (alpha < m_DPVector1(0)) {
         val = (m_DPVector2(1) - m_DPVector2(0)) / (m_DPVector1(1) - m_DPVector1(0)) * (alpha - m_DPVector1(0)) +
