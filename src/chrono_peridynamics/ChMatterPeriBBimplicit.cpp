@@ -126,9 +126,11 @@ void ChMatterPeriBBimplicit::ComputeForces() {
 
 void ChMatterPeriBBimplicit::Setup() {
     // cleanup bonds that are broken
-    for (auto& bond : this->bonds) {
-        if (bond.second.state == ChMatterDataPerBondBBimplicit::bond_state::BROKEN)
-            bonds.erase(bond.first);
+    for (auto it = bonds.begin(); it != bonds.end();) {
+        if (it->second.state == ChMatterDataPerBondBBimplicit::bond_state::BROKEN)
+            it = bonds.erase(it);
+        else
+            ++it;
     }
 }
 
