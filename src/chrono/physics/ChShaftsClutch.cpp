@@ -56,11 +56,14 @@ void ChShaftsClutch::SetTorqueLimit(double ml, double mu) {
 }
 
 void ChShaftsClutch::IntStateGatherReactions(const unsigned int off_L, ChVectorDynamic<>& L) {
+    if (!IsEngaged())
+        return;
+
     L(off_L) = torque_react;
 }
 
 void ChShaftsClutch::IntStateScatterReactions(const unsigned int off_L, const ChVectorDynamic<>& L) {
-    torque_react = L(off_L);
+    torque_react = IsEngaged() ? L(off_L) : 0;
 }
 
 void ChShaftsClutch::IntLoadResidual_CqL(const unsigned int off_L,    // offset in L multipliers
@@ -68,7 +71,7 @@ void ChShaftsClutch::IntLoadResidual_CqL(const unsigned int off_L,    // offset 
                                          const ChVectorDynamic<>& L,  // the L vector
                                          const double c               // a scaling factor
 ) {
-    if (!active)
+    if (!IsEngaged())
         return;
 
     constraint.AddJacobianTransposedTimesScalarInto(R, L(off_L) * c);
@@ -81,7 +84,7 @@ void ChShaftsClutch::IntLoadConstraint_C(const unsigned int off_L,  // offset in
                                          bool do_clamp,             // apply clamping to c*C?
                                          double recovery_clamp      // value for min/max clamping of c*C
 ) {
-    if (!active)
+    if (!IsEngaged())
         return;
 
     double res = 0;  // no residual anyway! allow drifting...
@@ -96,7 +99,7 @@ void ChShaftsClutch::IntLoadConstraint_C(const unsigned int off_L,  // offset in
 }
 
 void ChShaftsClutch::IntLoadResidual_F(const unsigned int off, ChVectorDynamic<>& R, const double c) {
-    if (!active)
+    if (!IsEngaged())
         return;
 
     double dt = system->GetStep();  //// TODO: check this if ever using variable-step integrators
@@ -109,7 +112,7 @@ void ChShaftsClutch::IntToDescriptor(const unsigned int off_v,  // offset in v, 
                                      const unsigned int off_L,  // offset in L, Qc
                                      const ChVectorDynamic<>& L,
                                      const ChVectorDynamic<>& Qc) {
-    if (!active)
+    if (!IsEngaged())
         return;
 
     constraint.SetLagrangeMultiplier(L(off_L));
@@ -120,14 +123,14 @@ void ChShaftsClutch::IntFromDescriptor(const unsigned int off_v,  // offset in v
                                        ChStateDelta& v,
                                        const unsigned int off_L,  // offset in L
                                        ChVectorDynamic<>& L) {
-    if (!active)
+    if (!IsEngaged())
         return;
 
     L(off_L) = constraint.GetLagrangeMultiplier();
 }
 
 void ChShaftsClutch::InjectConstraints(ChSystemDescriptor& descriptor) {
-    if (!active)
+    if (!IsEngaged())
         return;
 
     descriptor.InsertConstraint(&constraint);
@@ -138,7 +141,7 @@ void ChShaftsClutch::ConstraintsBiReset() {
 }
 
 void ChShaftsClutch::ConstraintsBiLoad_C(double factor, double recovery_clamp, bool do_clamp) {
-    if (!active)
+    if (!IsEngaged())
         return;
 
     double res = 0;  // no residual
@@ -166,7 +169,7 @@ void ChShaftsClutch::LoadConstraintJacobians() {
 
 void ChShaftsClutch::ConstraintsFetch_react(double factor) {
     // From constraints to react vector:
-    torque_react = constraint.GetLagrangeMultiplier() * factor;
+    torque_react = IsEngaged() ? constraint.GetLagrangeMultiplier() * factor : 0;
 }
 
 void ChShaftsClutch::ArchiveOut(ChArchiveOut& archive_out) {
