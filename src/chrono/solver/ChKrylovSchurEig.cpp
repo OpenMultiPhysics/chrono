@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <vector>
@@ -161,6 +162,7 @@ void ExpandKrylov(ChMatrixDynamic<std::complex<double>>& Q,  // orthonormal basi
         ChVectorDynamic<std::complex<double>> v(Q.rows());
         // product with the last basis vector, orthogonalized against all basis vectors in two passes
         op.Apply(Q.col(k), v);
+        double nv0 = v.norm();
         ChVectorDynamic<std::complex<double>> w = Q.leftCols(k + 1).adjoint() * v;
         v = v - Q.leftCols(k + 1) * w;
         ChVectorDynamic<std::complex<double>> w2 = Q.leftCols(k + 1).adjoint() * v;
@@ -168,10 +170,29 @@ void ExpandKrylov(ChMatrixDynamic<std::complex<double>>& Q,  // orthonormal basi
         w = w + w2;
         double nv = v.norm();
 
-        // next basis vector, and the new column of H: the projections w and the norm nv below them
-        Q.col(k + 1) = v / nv;
+        // new column of H: the projections w, and the norm nv below them
         H(Eigen::seq(0, k), k) = w;
-        H(k + 1, k) = nv;
+
+        // The remainder is compared with the norm of the product itself, not with the norm of H: the eigenvalues of the
+        // operator may span many orders of magnitude (e.g. rigid-body modes close to the shift), and a remainder that is
+        // small on the scale of H still carries the eigenvalues of smaller magnitude.
+        if (nv > std::numeric_limits<double>::epsilon() * nv0) {
+            // next basis vector
+            Q.col(k + 1) = v / nv;
+            H(k + 1, k) = nv;
+        } else {
+            // Breakdown: the product lies in the span of the basis to working precision, so that the basis spans an
+            // invariant subspace of the operator (e.g. if the start vector lies in the span of a few eigenvectors), and
+            // v is zero or below the rounding error of the product. The decomposition holds with a zero entry below w,
+            // and the basis continues with a random unit vector orthogonal to it (one exists, since the subspace is
+            // smaller than the problem), so that the rest of the spectrum is explored.
+            ChVectorDynamic<std::complex<double>> r(Q.rows());
+            r.setRandom();
+            for (int pass = 0; pass < 2; ++pass)
+                r -= Q.leftCols(k + 1) * (Q.leftCols(k + 1).adjoint() * r);
+            Q.col(k + 1) = r.normalized();
+            H(k + 1, k) = 0.0;
+        }
     }
 }
 
