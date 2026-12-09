@@ -1035,6 +1035,7 @@ set(Chrono_timestepper_SOURCES
     timestepper/ChTimestepperImplicit.cpp
     timestepper/ChTimestepperHHT.cpp
     timestepper/ChStaticAnalysis.cpp
+    timestepper/ChStaticArcLengthAnalysis.cpp
     timestepper/ChAssemblyAnalysis.cpp
     )
 set(Chrono_timestepper_HEADERS
@@ -1045,6 +1046,7 @@ set(Chrono_timestepper_HEADERS
     timestepper/ChTimestepperImplicit.h
     timestepper/ChTimestepperHHT.h
     timestepper/ChStaticAnalysis.h
+    timestepper/ChStaticArcLengthAnalysis.h
     timestepper/ChAssemblyAnalysis.h
     )
 source_group(timestepper FILES ${Chrono_timestepper_SOURCES} ${Chrono_timestepper_HEADERS})
