@@ -907,36 +907,22 @@ void ChLinkLock::IntStateScatterReactions(const unsigned int off_L, const ChVect
             local_off++;
         }
     }
-    if (limit_Rx && limit_Rx->IsActive()) {
-        if (limit_Rx->constr_lower.IsActive()) {
-            react_torque.x() -= 0.5 * L(off_L + local_off);
+    // Rotational limits act on a component of the relative rotation quaternion: the reaction torque is obtained from
+    // the limit Jacobian, as for the rotational constraints above.
+    ChVector3d limit_torque_L;  // reaction torque of the rotational limits in local frame of m_body2
+    for (auto limit : {limit_Rx.get(), limit_Ry.get(), limit_Rz.get()}) {
+        if (!limit || !limit->IsActive())
+            continue;
+        if (limit->constr_lower.IsActive()) {
+            limit_torque_L += ChVector3d(limit->constr_lower.Get_Cq_b().segment(3, 3).transpose()) * L(off_L + local_off);
             local_off++;
         }
-        if (limit_Rx->constr_upper.IsActive()) {
-            react_torque.x() += 0.5 * L(off_L + local_off);
-            local_off++;
-        }
-    }
-    if (limit_Ry && limit_Ry->IsActive()) {
-        if (limit_Ry->constr_lower.IsActive()) {
-            react_torque.y() -= 0.5 * L(off_L + local_off);
-            local_off++;
-        }
-        if (limit_Ry->constr_upper.IsActive()) {
-            react_torque.y() += 0.5 * L(off_L + local_off);
+        if (limit->constr_upper.IsActive()) {
+            limit_torque_L += ChVector3d(limit->constr_upper.Get_Cq_b().segment(3, 3).transpose()) * L(off_L + local_off);
             local_off++;
         }
     }
-    if (limit_Rz && limit_Rz->IsActive()) {
-        if (limit_Rz->constr_lower.IsActive()) {
-            react_torque.z() -= 0.5 * L(off_L + local_off);
-            local_off++;
-        }
-        if (limit_Rz->constr_upper.IsActive()) {
-            react_torque.z() += 0.5 * L(off_L + local_off);
-            local_off++;
-        }
-    }
+    react_torque += marker2->GetRotMat().transpose() * limit_torque_L;
 
     // the internal forces add their contribute to the reactions
     // NOT NEEDED?, since C_force and react_force must stay separated???
@@ -1777,30 +1763,18 @@ void ChLinkLock::ConstraintsFetch_react(double factor) {
             react_force.z() += factor * limit_Z->constr_upper.GetLagrangeMultiplier();
         }
     }
-    if (limit_Rx && limit_Rx->IsActive()) {
-        if (limit_Rx->constr_lower.IsActive()) {
-            react_torque.x() -= 0.5 * factor * limit_Rx->constr_lower.GetLagrangeMultiplier();
-        }
-        if (limit_Rx->constr_upper.IsActive()) {
-            react_torque.x() += 0.5 * factor * limit_Rx->constr_upper.GetLagrangeMultiplier();
-        }
+    // Rotational limits act on a component of the relative rotation quaternion: the reaction torque is obtained from
+    // the limit Jacobian, as for the rotational constraints above.
+    ChVector3d limit_torque_L;  // reaction torque of the rotational limits in local frame of m_body2
+    for (auto limit : {limit_Rx.get(), limit_Ry.get(), limit_Rz.get()}) {
+        if (!limit || !limit->IsActive())
+            continue;
+        if (limit->constr_lower.IsActive())
+            limit_torque_L += ChVector3d(limit->constr_lower.Get_Cq_b().segment(3, 3).transpose()) * (factor * limit->constr_lower.GetLagrangeMultiplier());
+        if (limit->constr_upper.IsActive())
+            limit_torque_L += ChVector3d(limit->constr_upper.Get_Cq_b().segment(3, 3).transpose()) * (factor * limit->constr_upper.GetLagrangeMultiplier());
     }
-    if (limit_Ry && limit_Ry->IsActive()) {
-        if (limit_Ry->constr_lower.IsActive()) {
-            react_torque.y() -= 0.5 * factor * limit_Ry->constr_lower.GetLagrangeMultiplier();
-        }
-        if (limit_Ry->constr_upper.IsActive()) {
-            react_torque.y() += 0.5 * factor * limit_Ry->constr_upper.GetLagrangeMultiplier();
-        }
-    }
-    if (limit_Rz && limit_Rz->IsActive()) {
-        if (limit_Rz->constr_lower.IsActive()) {
-            react_torque.z() -= 0.5 * factor * limit_Rz->constr_lower.GetLagrangeMultiplier();
-        }
-        if (limit_Rz->constr_upper.IsActive()) {
-            react_torque.z() += 0.5 * factor * limit_Rz->constr_upper.GetLagrangeMultiplier();
-        }
-    }
+    react_torque += marker2->GetRotMat().transpose() * limit_torque_L;
 
     // the internal forces add their contribute to the reactions
     // NOT NEEDED?, since C_force and react_force must stay separated???
