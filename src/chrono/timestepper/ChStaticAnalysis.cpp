@@ -205,9 +205,10 @@ void ChStaticNonLinearAnalysis::StaticAnalysis() {
 
         X = Xnew;
 
+        // Do not finalize the step here: internal state variables (e.g. plastic deformation) are updated only at the
+        // converged state, after the Newton iteration
         integrable->StateScatter(X, V, T, UpdateFlags::UPDATE_ALL_NO_VISUAL);  // state -> system
-        integrable->StateScatterReactions(L);                        // -> system auxiliary data
-        integrable->StateOnEndStep(T);                               // finalize step, ex. for plasticity etc.
+        integrable->StateScatterReactions(L);                                  // -> system auxiliary data
     }
 
     integrable->StateScatter(X, V, T, UpdateFlags::UPDATE_ALL);  // state -> system

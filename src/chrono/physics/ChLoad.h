@@ -141,6 +141,12 @@ class ChApi ChLoadBase : public ChObj {
     /// coefficients Kfactor, Rfactor,and Mfactor, respectively.
     virtual void LoadKRMMatrices(double Kfactor, double Rfactor, double Mfactor);
 
+    /// Called at the end of a step (or of a load increment of a static analysis), after the state has been updated.
+    /// A load with internal state variables that are not part of the state vector (e.g., a plastic deformation) can
+    /// override this to update them once per step, so that the repeated evaluations of the load within a step (Newton
+    /// iterations, finite-difference Jacobians) all start from the same values.
+    virtual void LoadIntStateOnEndStep(double time) {}
+
   protected:
     ChLoadJacobians* m_jacobians;
 };

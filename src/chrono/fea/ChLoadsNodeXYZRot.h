@@ -249,6 +249,9 @@ class ChApi ChLoadNodeXYZRotNodeXYZRotBushingPlastic : public ChLoadNodeXYZRotNo
         const ChVector3d& yield_coefs            ///< plastic yield, along the x y z axes of the abs_application
     );
 
+    /// "Virtual" copy constructor (covariant return type).
+    virtual ChLoadNodeXYZRotNodeXYZRotBushingPlastic* Clone() const override { return new ChLoadNodeXYZRotNodeXYZRotBushingPlastic(*this); }
+
     /// Return false: the plastic deformation is not saved in checkpoints.
     virtual bool SupportsCheckpoint() const override { return false; }
 
@@ -261,9 +264,14 @@ class ChApi ChLoadNodeXYZRotNodeXYZRotBushingPlastic : public ChLoadNodeXYZRotNo
     /// This could become nonzero if forces went beyond the plastic yield.
     ChVector3d GetPlasticDeformation() const { return plastic_def; }
 
+    /// Commit the plastic deformation reached at the current state, at the end of a step.
+    /// All force evaluations within a step start from the plastic deformation committed at the end of the last step.
+    virtual void LoadIntStateOnEndStep(double time) override;
+
   protected:
     ChVector3d yield;
-    ChVector3d plastic_def;
+    ChVector3d plastic_def;      ///< plastic deformation at the last evaluated state
+    ChVector3d plastic_def_old;  ///< plastic deformation committed at the end of the last step
 
     /// Compute the wrench (force & torque) between the two nodes, expressed in local frame of loc_application_B,
     /// given rel_AB, i.e. the position and speed of loc_application_A respect to loc_application_B, expressed in frame
@@ -509,6 +517,9 @@ class ChApi ChLoadNodeXYZRotBodyBushingPlastic : public ChLoadNodeXYZRotBodyBush
         const ChVector3d& myield                ///< plastic yield, along the x y z axes of the abs_application
     );
 
+    /// "Virtual" copy constructor (covariant return type).
+    virtual ChLoadNodeXYZRotBodyBushingPlastic* Clone() const override { return new ChLoadNodeXYZRotBodyBushingPlastic(*this); }
+
     /// Return false: the plastic deformation is not saved in checkpoints.
     virtual bool SupportsCheckpoint() const override { return false; }
 
@@ -521,9 +532,14 @@ class ChApi ChLoadNodeXYZRotBodyBushingPlastic : public ChLoadNodeXYZRotBodyBush
     /// This could become nonzero if forces went beyond the plastic yield.
     ChVector3d GetPlasticDeformation() const { return plastic_def; }
 
+    /// Commit the plastic deformation reached at the current state, at the end of a step.
+    /// All force evaluations within a step start from the plastic deformation committed at the end of the last step.
+    virtual void LoadIntStateOnEndStep(double time) override;
+
   protected:
     ChVector3d yield;
-    ChVector3d plastic_def;
+    ChVector3d plastic_def;      ///< plastic deformation at the last evaluated state
+    ChVector3d plastic_def_old;  ///< plastic deformation committed at the end of the last step
 
     /// Compute the wrench (force & torque) between the two nodes, expressed in local frame of loc_application_B,
     /// given rel_AB, i.e. the position and speed of loc_application_A respect to loc_application_B, expressed in frame

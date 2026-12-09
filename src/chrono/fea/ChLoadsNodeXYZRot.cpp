@@ -103,8 +103,8 @@ ChLoadNodeXYZRotNodeXYZRot::ChLoadNodeXYZRotNodeXYZRot(std::shared_ptr<ChNodeFEA
 }
 
 void ChLoadNodeXYZRotNodeXYZRot::ComputeQ(ChState* state_x, ChStateDelta* state_w) {
-    auto mbodyA = std::dynamic_pointer_cast<ChBody>(this->loadables[0]);
-    auto mbodyB = std::dynamic_pointer_cast<ChBody>(this->loadables[1]);
+    auto mbodyA = std::dynamic_pointer_cast<ChNodeFEAxyzrot>(this->loadables[0]);
+    auto mbodyB = std::dynamic_pointer_cast<ChNodeFEAxyzrot>(this->loadables[1]);
 
     ChFrameMoving<> bodycoordA, bodycoordB;
     if (state_x) {
@@ -183,20 +183,34 @@ void ChLoadNodeXYZRotNodeXYZRotBushingSpherical::ComputeForceTorque(const ChFram
 // ChLoadNodeXYZRotNodeXYZRotBushingPlastic
 // -----------------------------------------------------------------------------
 
-ChLoadNodeXYZRotNodeXYZRotBushingPlastic::ChLoadNodeXYZRotNodeXYZRotBushingPlastic(
-    std::shared_ptr<ChNodeFEAxyzrot> nodeA,
-    std::shared_ptr<ChNodeFEAxyzrot> nodeB,
-    const ChFrame<>& abs_application,
-    const ChVector3d& stiffness_coefs,
-    const ChVector3d& damping_coefs,
-    const ChVector3d& yield_coefs)
-    : ChLoadNodeXYZRotNodeXYZRotBushingSpherical(nodeA, nodeB, abs_application, stiffness_coefs, damping_coefs),
-      yield(yield_coefs),
-      plastic_def(VNULL) {}
+ChLoadNodeXYZRotNodeXYZRotBushingPlastic::ChLoadNodeXYZRotNodeXYZRotBushingPlastic(std::shared_ptr<ChNodeFEAxyzrot> nodeA,
+                                                                                   std::shared_ptr<ChNodeFEAxyzrot> nodeB,
+                                                                                   const ChFrame<>& abs_application,
+                                                                                   const ChVector3d& stiffness_coefs,
+                                                                                   const ChVector3d& damping_coefs,
+                                                                                   const ChVector3d& yield_coefs)
+    : ChLoadNodeXYZRotNodeXYZRotBushingSpherical(nodeA, nodeB, abs_application, stiffness_coefs, damping_coefs), yield(yield_coefs), plastic_def(VNULL), plastic_def_old(VNULL) {}
+
+void ChLoadNodeXYZRotNodeXYZRotBushingPlastic::LoadIntStateOnEndStep(double time) {
+    // Evaluate the load at the current state (the last evaluation may be a perturbed state of a finite-difference
+    // Jacobian), then commit the plastic deformation reached there
+    ChState state_x(LoadGetNumCoordsPosLevel(), nullptr);
+    LoadGetStateBlock_x(state_x);
+    ChStateDelta state_w(LoadGetNumCoordsVelLevel(), nullptr);
+    LoadGetStateBlock_w(state_w);
+    ComputeQ(&state_x, &state_w);
+
+    plastic_def_old = plastic_def;
+}
 
 void ChLoadNodeXYZRotNodeXYZRotBushingPlastic::ComputeForceTorque(const ChFrameMoving<>& rel_AB,
                                                                   ChVector3d& loc_force,
                                                                   ChVector3d& loc_torque) {
+    // Return mapping from the plastic deformation committed at the end of the last step, so that the force depends
+    // only on the current state and repeated evaluations within a step (Newton iterations, finite-difference
+    // Jacobian) do not change the plastic state.
+    plastic_def = plastic_def_old;
+
     loc_force = (rel_AB.GetPos() - plastic_def) * stiffness  // element-wise product!
                 + rel_AB.GetPosDt() * damping;               // element-wise product!
 
@@ -408,13 +422,28 @@ ChLoadNodeXYZRotBodyBushingPlastic::ChLoadNodeXYZRotBodyBushingPlastic(std::shar
                                                                        const ChVector3d& stiffness_coefs,
                                                                        const ChVector3d& damping_coefs,
                                                                        const ChVector3d& myield)
-    : ChLoadNodeXYZRotBodyBushingSpherical(node, body, abs_application, stiffness_coefs, damping_coefs),
-      yield(myield),
-      plastic_def(VNULL) {}
+    : ChLoadNodeXYZRotBodyBushingSpherical(node, body, abs_application, stiffness_coefs, damping_coefs), yield(myield), plastic_def(VNULL), plastic_def_old(VNULL) {}
+
+void ChLoadNodeXYZRotBodyBushingPlastic::LoadIntStateOnEndStep(double time) {
+    // Evaluate the load at the current state (the last evaluation may be a perturbed state of a finite-difference
+    // Jacobian), then commit the plastic deformation reached there
+    ChState state_x(LoadGetNumCoordsPosLevel(), nullptr);
+    LoadGetStateBlock_x(state_x);
+    ChStateDelta state_w(LoadGetNumCoordsVelLevel(), nullptr);
+    LoadGetStateBlock_w(state_w);
+    ComputeQ(&state_x, &state_w);
+
+    plastic_def_old = plastic_def;
+}
 
 void ChLoadNodeXYZRotBodyBushingPlastic::ComputeForceTorque(const ChFrameMoving<>& rel_AB,
                                                             ChVector3d& loc_force,
                                                             ChVector3d& loc_torque) {
+    // Return mapping from the plastic deformation committed at the end of the last step, so that the force depends
+    // only on the current state and repeated evaluations within a step (Newton iterations, finite-difference
+    // Jacobian) do not change the plastic state.
+    plastic_def = plastic_def_old;
+
     loc_force = (rel_AB.GetPos() - plastic_def) * stiffness  // element-wise product!
                 + rel_AB.GetPosDt() * damping;               // element-wise product!
 
