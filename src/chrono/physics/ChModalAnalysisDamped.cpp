@@ -117,7 +117,7 @@ int ChModalAnalysisDamped::Solve(const ChAssembly& assembly,
 
     // Scale constraints matrix
     double scaling = 1.0;
-    if (m_scale_Cq) {
+    if (m_scale_Cq && n_vars > 0) {
         scaling = 0.0;
         for (int k = 0; k < A.outerSize(); ++k) {
             for (ChSparseMatrix::InnerIterator it(A, k); it; ++it) {
@@ -127,6 +127,8 @@ int ChModalAnalysisDamped::Solve(const ChAssembly& assembly,
             }
         }
         scaling = -scaling / n_vars;
+        if (!(scaling > 0.0))
+            scaling = 1.0;
     }
 
     // Cq scaling
@@ -191,8 +193,8 @@ int ChModalAnalysisDamped::Solve(const ChSparseMatrix& K,
     int n_vars = K.rows();
     int n_constr = Cq.rows();
 
-    ChSparseMatrix A(n_vars + n_constr, n_vars + n_constr);
-    ChSparseMatrix B(n_vars + n_constr, n_vars + n_constr);
+    ChSparseMatrix A(2 * n_vars + n_constr, 2 * n_vars + n_constr);
+    ChSparseMatrix B(2 * n_vars + n_constr, 2 * n_vars + n_constr);
     double scaling = m_solver->BuildDampedSystem(M, R, K, Cq, A, B, m_scale_Cq);
 
     std::list<std::pair<int, std::complex<double>>> eig_requests;

@@ -1127,3 +1127,123 @@ TEST(ChKrylovSchurEig, sizes) {
     for (int i = 0; i < n - 2; i++)
         EXPECT_NEAR(found[i], i + 3.0, 1e-6 * (i + 3.0));
 }
+
+TEST(ChKrylovSchurEig, invariant_start_vector) {
+    // A start vector that is an eigenvector spans an invariant subspace: the first Arnoldi step leaves nothing after the
+    // orthogonalization (breakdown). The method must continue with a new direction and still find the eigenvalues of
+    // largest magnitude, 10, 9 and 8, of the diagonal operator.
+    const int n = 10;
+    DiagonalOperator op;
+    ChVectorDynamic<std::complex<double>> v0 = ChVectorDynamic<std::complex<double>>::Zero(n);
+    v0(0) = 1.0;  // eigenvector of the eigenvalue 1
+    ChKrylovSchurEig solver;
+    ChMatrixDynamic<std::complex<double>> eigvects;
+    ChVectorDynamic<std::complex<double>> eigvals;
+    ASSERT_TRUE(solver.Solve(op, v0, 3, 6, eigvects, eigvals));
+    ASSERT_EQ(eigvals.size(), 3);
+    std::vector<double> found(3);
+    for (int i = 0; i < 3; i++) {
+        ASSERT_TRUE(std::isfinite(std::abs(eigvals(i)))) << "eigenvalue " << i;
+        found[i] = eigvals(i).real();
+        EXPECT_NEAR(eigvals(i).imag(), 0, 1e-6) << "eigenvalue " << i;
+        ChVectorDynamic<std::complex<double>> Av(n);
+        op.Apply(eigvects.col(i), Av);
+        EXPECT_LT((Av - eigvals(i) * eigvects.col(i)).norm(), 1e-6 * std::abs(eigvals(i)) * eigvects.col(i).norm()) << "eigenvalue " << i;
+    }
+    std::sort(found.begin(), found.end());
+    for (int i = 0; i < 3; i++)
+        EXPECT_NEAR(found[i], i + 8.0, 1e-6 * (i + 8.0));
+}
+
+// Matrices of a chain of three masses m, joined by two springs k and by dampers r = beta * k in parallel with them,
+// with the first mass held by a constraint.
+static void BuildConstrainedChain(double m, double k, double beta, ChSparseMatrix& K, ChSparseMatrix& R, ChSparseMatrix& M, ChSparseMatrix& Cq) {
+    ChMatrixDynamic<> Kd(3, 3);
+    Kd << k, -k, 0, -k, 2 * k, -k, 0, -k, k;
+    K = Kd.sparseView();
+    R = (beta * Kd).sparseView();
+    ChMatrixDynamic<> Md = m * ChMatrixDynamic<>::Identity(3, 3);
+    M = Md.sparseView();
+    ChMatrixDynamic<> Cqd(1, 3);
+    Cqd << 1, 0, 0;
+    Cq = Cqd.sparseView();
+}
+
+TEST(ChModalAnalysisDamped, constrained_chain_matrices) {
+    // With the first mass held, the chain is a fixed-free chain of N = 2 masses, with the natural frequencies
+    //    omega_j = 2 sqrt(k/m) sin((2j - 1) pi / (2 (2N + 1))), j = 1, 2,
+    // and, with stiffness-proportional damping R = beta K, the damping ratios zeta_j = beta omega_j / 2. The eigenvalues
+    // of the damped problem are -zeta_j omega_j +- i omega_j sqrt(1 - zeta_j^2), of magnitude omega_j. The state-space
+    // problem has 2 n + m = 7 rows.
+    double m = 1;
+    double k = 100;
+    double beta = 2e-3;
+    ChSparseMatrix K, R, M, Cq;
+    BuildConstrainedChain(m, k, beta, K, R, M, Cq);
+
+    auto eigen_solver = chrono_types::make_shared<ChGeneralizedEigenSolverKrylovSchur>();
+    ChModalAnalysisDamped modal_solver(2, 1.0, true, false, eigen_solver);
+    ChMatrixDynamic<std::complex<double>> eigvects;
+    ChVectorDynamic<std::complex<double>> eigvals;
+    ChVectorDynamic<double> freq;
+    ChVectorDynamic<double> damp_ratios;
+    int num_modes = modal_solver.Solve(K, R, M, Cq, eigvects, eigvals, freq, damp_ratios);
+    ASSERT_EQ(num_modes, 2);
+    ASSERT_EQ(eigvects.rows(), 3);
+
+    std::vector<std::pair<double, double>> found;
+    for (int i = 0; i < num_modes; i++)
+        found.push_back({freq(i), damp_ratios(i)});
+    std::sort(found.begin(), found.end());
+    for (int j = 1; j <= 2; j++) {
+        double omega = 2 * std::sqrt(k / m) * std::sin((2 * j - 1) * CH_PI / 10);
+        double zeta = beta * omega / 2;
+        EXPECT_NEAR(found[j - 1].first, omega / CH_2PI, 1e-6 * omega / CH_2PI) << "mode " << j;
+        EXPECT_NEAR(found[j - 1].second, zeta, 1e-6) << "mode " << j;
+    }
+}
+
+TEST(ChModalAnalysisDamped, constrained_without_stiffness) {
+    // Two masses m without springs, the first held by a constraint, the second with a damper c to ground. The
+    // constraint scaling (by default the mean of the diagonal of K, here zero) must not remove the constraint from the
+    // state-space problem, which would make it singular. The finite eigenvalues are those of m s^2 + c s = 0 for the
+    // free mass: s = 0 and s = -c/m. The other three eigenvalues, of the held mass and the constraint, are infinite:
+    // they form a nilpotent block of the shift-and-invert operator, whose Ritz values are not small in a subspace as
+    // small as this problem allows. The shift is therefore close to the finite eigenvalues, so that they dominate the
+    // spectrum of the operator: 1/|s - shift| = 10 and 1/sqrt(0.2^2 + 0.1^2) = 4.47.
+    double m = 1;
+    double c = 0.2;
+    ChMatrixDynamic<> Kd = ChMatrixDynamic<>::Zero(2, 2);
+    ChMatrixDynamic<> Rd = ChMatrixDynamic<>::Zero(2, 2);
+    Rd(1, 1) = c;
+    ChMatrixDynamic<> Md = m * ChMatrixDynamic<>::Identity(2, 2);
+    ChMatrixDynamic<> Cqd(1, 2);
+    Cqd << 1, 0;
+    ChSparseMatrix K = Kd.sparseView();
+    ChSparseMatrix R = Rd.sparseView();
+    ChSparseMatrix M = Md.sparseView();
+    ChSparseMatrix Cq = Cqd.sparseView();
+
+    ChSparseMatrix A, B;
+    double scaling = ChGeneralizedEigenSolverBase<std::complex<double>>::BuildDampedSystem(M, R, K, Cq, A, B, true);
+    EXPECT_EQ(scaling, 1.0);
+    ASSERT_EQ(A.rows(), 5);
+
+    // tolerance well below the checks, so that they hold for any start vector
+    ChGeneralizedEigenSolverKrylovSchur eigen_solver;
+    eigen_solver.SetTolerance(1e-10);
+    ChMatrixDynamic<std::complex<double>> eigvects;
+    ChVectorDynamic<std::complex<double>> eigvals;
+    int num_found = 0;
+    ASSERT_NO_THROW(num_found = eigen_solver.Solve(A, B, eigvects, eigvals, 2, std::complex<double>(0, 0.1)));
+    ASSERT_EQ(num_found, 2);
+    std::vector<double> found;
+    for (int i = 0; i < num_found; i++) {
+        EXPECT_NEAR(eigvals(i).imag(), 0, 1e-6) << "eigenvalue " << i;
+        found.push_back(eigvals(i).real());
+    }
+    std::sort(found.begin(), found.end());
+    EXPECT_NEAR(found[0], -c / m, 1e-6);
+    EXPECT_NEAR(found[1], 0, 1e-6);
+    EXPECT_LT(ChGeneralizedEigenSolverKrylovSchur::GetMaxResidual(A, B, eigvects, eigvals), 1e-6);
+}
