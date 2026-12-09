@@ -433,7 +433,10 @@ class ChApi ChTimestepperTrapezoidalLinearized : public ChTimestepperIIorder, pu
 /// - C is the constraint violation, at the position level. For constraints imposed at the velocity level, C is the
 ///   velocity violation multiplied by (beta/gamma)*dt.
 ///
-/// The relative tolerance and the Lagrange multiplier tolerance are not used. If Newton does not converge within the
+/// The Lagrange multiplier tolerance is not used. The relative tolerance is used only with modified Newton (Jacobian not
+/// updated at every iteration): the Jacobian is re-evaluated if the acceleration update, measured in the WRMS norm with
+/// weights 1/(reltol*|a| + abstolS) (a: accelerations at the beginning of the step), is not below 1 and does not
+/// decrease fast enough to drop below 1 within the remaining iterations. If Newton does not converge within the
 /// maximum number of iterations, the step is accepted, or an exception is thrown if AcceptTerminatedStep(false) was
 /// called; in both cases, the norms at the last iteration are reported (in the exception message or in verbose mode).
 class ChApi ChTimestepperNewmark : public ChTimestepperIIorder, public ChTimestepperImplicit {
