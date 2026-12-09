@@ -18,6 +18,7 @@ SET(TESTS
     utest_CH_solver_apgd
     utest_CH_solver_vi
     utest_CH_solver_admm
+    utest_CH_constraint_tuple
 )
 
 if(CH_ENABLE_MODULE_PARDISO_MKL)
