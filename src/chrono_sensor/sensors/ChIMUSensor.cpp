@@ -32,10 +32,12 @@ ChAccelerometerSensor::ChAccelerometerSensor(std::shared_ptr<ChBody> parent,
 }
 
 void ChAccelerometerSensor::PushKeyFrame() {
-    ChVector3d tran_acc_no_offset = m_parent->PointAccelerationLocalToParent(m_offsetPose.GetPos());
-    ChVector3d tran_acc_offset = -m_parent->GetSystem()->GetGravitationalAcceleration();
-    tran_acc_offset = m_parent->GetRot().Rotate(tran_acc_offset);
-    m_keyframes.push_back(tran_acc_no_offset + tran_acc_offset);
+    // An accelerometer measures the specific force f = a - g at the sensor location (absolute acceleration of the
+    // sensor point minus gravity), expressed in the sensor frame (parent orientation composed with offset rotation)
+    ChVector3d acc_abs = m_parent->PointAccelerationLocalToParent(m_offsetPose.GetPos());
+    ChVector3d spec_force = acc_abs - m_parent->GetSystem()->GetGravitationalAcceleration();
+    ChQuaterniond sensor_rot = m_parent->GetRot() * m_offsetPose.GetRot();
+    m_keyframes.push_back(sensor_rot.RotateBack(spec_force));
 }
 
 void ChAccelerometerSensor::ClearKeyFrames() {
@@ -51,7 +53,8 @@ ChGyroscopeSensor::ChGyroscopeSensor(std::shared_ptr<ChBody> parent,
 }
 
 void ChGyroscopeSensor::PushKeyFrame() {
-    m_keyframes.push_back(m_parent->GetAngVelLocal());
+    // Angular velocity of the parent, expressed in the sensor frame (the offset rotation is constant)
+    m_keyframes.push_back(m_offsetPose.GetRot().RotateBack(m_parent->GetAngVelLocal()));
 }
 
 void ChGyroscopeSensor::ClearKeyFrames() {
