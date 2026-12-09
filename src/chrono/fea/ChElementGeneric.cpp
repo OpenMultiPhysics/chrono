@@ -12,10 +12,14 @@
 // Authors: Alessandro Tasora, Radu Serban
 // =============================================================================
 
+#include <vector>
+
 #include "chrono/fea/ChElementGeneric.h"
 #include "chrono/physics/ChLoadable.h"
 #include "chrono/physics/ChLoad.h"
 #include "chrono/fea/ChLoaderGravity.h"
+#include "chrono/fea/ChNodeFEAxyz.h"
+#include "chrono/fea/ChNodeFEAxyzrot.h"
 
 namespace chrono {
 namespace fea {
@@ -71,11 +75,47 @@ void ChElementGeneric::EleIntLoadLumpedMass_Md(ChVectorDynamic<>& Md, double& er
     ChMatrixDynamic<> Mi(GetNumCoordsPosLevel(), GetNumCoordsPosLevel());
     ComputeMmatrixGlobal(Mi);
 
-    ChVectorDynamic<> dMi = c * Mi.diagonal();
+    // Diagonal scaling (HRZ, Hinton, Rock and Zienkiewicz, 1976): the diagonal of the mass matrix is scaled so that
+    // the lumped translational masses sum to the translational mass of the element, i.e. the sum of all entries of the
+    // mass matrix for the translational coordinates of one direction. The same factor applies to the other coordinates
+    // of the nodes (rotations, ANCF gradients, ...). The three translational coordinates of a node get the same mass,
+    // so that the result does not depend on the orientation of the element. Unlike the plain diagonal, this preserves
+    // the mass of elements with a consistent mass matrix, and unlike row-sum lumping, it gives positive masses also for
+    // quadratic elements. A diagonal mass matrix with isotropic nodal masses is left unchanged. The translational
+    // coordinates are the first three coordinates of the ChNodeFEAxyz (and derived ANCF) and ChNodeFEAxyzrot nodes.
+    ChVectorDynamic<> dMi = Mi.diagonal();
 
-    error = Mi.sum() - Mi.diagonal().sum();
-
+    std::vector<unsigned int> trans_offsets;
     unsigned int stride = 0;
+    for (unsigned int in = 0; in < GetNumNodes(); in++) {
+        auto node = GetNode(in).get();
+        if (GetNodeNumCoordsPosLevel(in) >= 3 && (dynamic_cast<ChNodeFEAxyz*>(node) || dynamic_cast<ChNodeFEAxyzrot*>(node)))
+            trans_offsets.push_back(stride);
+        stride += GetNodeNumCoordsPosLevel(in);
+    }
+
+    double trans_mass = 0;
+    double trans_diag = 0;
+    for (auto oi : trans_offsets) {
+        for (unsigned int k = 0; k < 3; k++) {
+            trans_diag += Mi(oi + k, oi + k);
+            for (auto oj : trans_offsets)
+                trans_mass += Mi(oi + k, oj + k);
+        }
+    }
+
+    if (trans_mass > 0 && trans_diag > 0) {
+        dMi *= trans_mass / trans_diag;
+        for (auto oi : trans_offsets)
+            dMi.segment(oi, 3).setConstant(dMi.segment(oi, 3).mean());
+    }
+    dMi *= c;
+
+    // The lumping is exact only for a diagonal mass matrix: add the norm of the neglected off-diagonal part
+    Mi.diagonal().setZero();
+    error += Mi.norm();
+
+    stride = 0;
     for (unsigned int in = 0; in < GetNumNodes(); in++) {
         unsigned int node_dofs = GetNodeNumCoordsPosLevelActive(in);
         if (!GetNode(in)->IsFixed())
