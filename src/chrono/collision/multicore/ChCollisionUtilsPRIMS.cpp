@@ -390,7 +390,7 @@ int box_intersects_triangle(const real3& hdims, const real3& v0, const real3& v1
         //     p0_k = V0 . a_k , p1_k = V1 . a_k , p2_k = V2 . a_k
         // (d) projection interval of triangle onto the cross product:
         //     [m_k , M_k] = [min(p0_k, p1_k, p2_k) , max(p0_k, p1_k, p2_k)]
-        // (e) overlap = 2 * r_k - std::max(m_k+r_k, -M_k-r_k)
+        // (e) overlap = 2 * r_k - std::max(m_k+r_k, -M_k+r_k)
 
         // box direction u0 = [1,0,0]
         real3 a0(0, -f[i].z, +f[i].y);  // a0 = [1, 0, 0] x f[i]
@@ -402,7 +402,7 @@ int box_intersects_triangle(const real3& hdims, const real3& v0, const real3& v1
             real p2_0 = -v2.y * f[i].z + v2.z * f[i].y;
             real m0 = Min(p0_0, p1_0, p2_0);
             real M0 = Max(p0_0, p1_0, p2_0);
-            overlap = 2 * r0 - std::max(m0 + r0, -M0 - r0);
+            overlap = 2 * r0 - std::max(m0 + r0, -M0 + r0);
             if (overlap <= 0)
                 return 0;
             overlap /= a0_len;
@@ -412,7 +412,7 @@ int box_intersects_triangle(const real3& hdims, const real3& v0, const real3& v1
         }
 
         // box direction u1 = [0,1,0]
-        real3 a1(+f[i].z, 0, -f[i].z);  // a1 = [0, 1, 0] x f[i]
+        real3 a1(+f[i].z, 0, -f[i].x);  // a1 = [0, 1, 0] x f[i]
         real a1_len = Length(a1);
         if (a1_len > 1e-10) {
             real r1 = hdimsS.x * std::abs(f[i].z) + hdimsS.z * std::abs(f[i].x);
@@ -421,7 +421,7 @@ int box_intersects_triangle(const real3& hdims, const real3& v0, const real3& v1
             real p2_1 = v2.x * f[i].z - v2.z * f[i].x;
             real m1 = Min(p0_1, p1_1, p2_1);
             real M1 = Max(p0_1, p1_1, p2_1);
-            overlap = 2 * r1 - std::max(m1 + r1, -M1 - r1);
+            overlap = 2 * r1 - std::max(m1 + r1, -M1 + r1);
             if (overlap <= 0)
                 return 0;
             overlap /= a1_len;
@@ -440,7 +440,7 @@ int box_intersects_triangle(const real3& hdims, const real3& v0, const real3& v1
             real p2_2 = -v2.x * f[i].y + v2.y * f[i].x;
             real m2 = Min(p0_2, p1_2, p2_2);
             real M2 = Max(p0_2, p1_2, p2_2);
-            overlap = 2 * r2 - std::max(m2 + r2, -M2 - r2);
+            overlap = 2 * r2 - std::max(m2 + r2, -M2 + r2);
             if (overlap <= 0)
                 return 0;
             overlap /= a2_len;
