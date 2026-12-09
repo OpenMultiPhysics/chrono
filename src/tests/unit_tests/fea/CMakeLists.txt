@@ -34,6 +34,7 @@ set(TESTS
     utest_FEA_hexa20_patch
     utest_FEA_tetra_poisson_transient
     utest_FEA_tetra_poisson_dielectric
+    utest_FEA_corot_rayleigh_damping
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
