@@ -15,6 +15,7 @@ set(TESTS
     utest_MCORE_remove_items
     utest_MCORE_ray_convex
     utest_MCORE_mesh_contact
+    utest_MCORE_box_triangle
 )
 
 set(UTILS

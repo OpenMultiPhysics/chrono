@@ -109,6 +109,7 @@ int ChNarrowphase::PreprocessCount() {
         //   - an interaction involving a sphere can produce at most one contact
         //   - an interaction involving a capsule can produce up to two contacts
         //   - a box-box interaction can produce up to 8 contacts
+        //   - a box-triangle interaction can produce up to 10 contacts (4 box corners and 6 edge points)
 
         // shape type (per shape)
         const shape_type* obj_data_T = cd_data->shape_data.typ_rigid.data();
@@ -131,7 +132,7 @@ int ChNarrowphase::PreprocessCount() {
                 contact_index[index] = 8;
             } else if ((type1 == ChCollisionShape::Type::BOX && type2 == ChCollisionShape::Type::TRIANGLE) ||
                        (type1 == ChCollisionShape::Type::TRIANGLE && type2 == ChCollisionShape::Type::BOX)) {
-                contact_index[index] = 6;
+                contact_index[index] = 10;
             } else {
                 contact_index[index] = 1;
             }
