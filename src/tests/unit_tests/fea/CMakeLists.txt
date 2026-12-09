@@ -41,6 +41,7 @@ set(TESTS
     utest_FEA_lumped_mass
     utest_FEA_explicit_lumping
     utest_FEA_rbe3
+    utest_FEA_rbe2
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
