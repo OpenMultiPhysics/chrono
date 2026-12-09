@@ -724,9 +724,9 @@ ChVector3d ChBody::GetContactPointSpeed(const ChVector3d& loc_point,
     ChCoordsys<> csys(state_x.segment(0, 7));
     ChVector3d abs_vel(state_w.segment(0, 3));
     ChVector3d loc_omg(state_w.segment(3, 3));
-    ChVector3d abs_omg = csys.TransformDirectionLocalToParent(loc_omg);
 
-    return abs_vel + Vcross(abs_omg, loc_point);
+    // Both the angular velocity and the point are expressed in the local frame
+    return abs_vel + csys.TransformDirectionLocalToParent(Vcross(loc_omg, loc_point));
 }
 
 ChVector3d ChBody::GetContactPointSpeed(const ChVector3d& abs_point) {
