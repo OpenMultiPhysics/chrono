@@ -15,6 +15,7 @@
 #include <algorithm>
 
 #include "chrono/solver/ChSolverPSOR.h"
+#include "chrono/solver/ChConstraintRollingNormal.h"
 #include "chrono/utils/ChConstants.h"
 
 namespace chrono {
@@ -108,6 +109,16 @@ double ChSolverPSOR::Solve(ChSystemDescriptor& sysd) {
                     i_friction_comp++;
 
                     if (i_friction_comp == 3) {
+                        // The projection onto the rolling and spinning friction cone also changes the multiplier of
+                        // the normal contact constraint, which must then be applied to the variables as well.
+                        ChConstraint* normal = nullptr;
+                        double old_lambda_normal = 0;
+                        if (auto rolling = dynamic_cast<ChConstraintRollingNormal*>(constraints[ic - 2])) {
+                            normal = rolling->GetNormalConstraint();
+                            if (normal)
+                                old_lambda_normal = normal->GetLagrangeMultiplier();
+                        }
+
                         constraints[ic - 2]->Project();  // the N normal component will take care of N,U,V
                         double new_lambda_0 = constraints[ic - 2]->GetLagrangeMultiplier();
                         double new_lambda_1 = constraints[ic - 1]->GetLagrangeMultiplier();
@@ -127,6 +138,15 @@ double ChSolverPSOR::Solve(ChSystemDescriptor& sysd) {
                         constraints[ic - 2]->IncrementState(true_delta_0);
                         constraints[ic - 1]->IncrementState(true_delta_1);
                         constraints[ic - 0]->IncrementState(true_delta_2);
+
+                        if (normal) {
+                            double new_lambda_normal = normal->GetLagrangeMultiplier();
+                            if (m_shlambda != 1.0) {
+                                new_lambda_normal = m_shlambda * new_lambda_normal + (1.0 - m_shlambda) * old_lambda_normal;
+                                normal->SetLagrangeMultiplier(new_lambda_normal);
+                            }
+                            normal->IncrementState(new_lambda_normal - old_lambda_normal);
+                        }
 
                         candidate_violation =
                             std::max({constraints[ic - 2]->GetSchurComplement() * fabs(true_delta_0), constraints[ic - 1]->GetSchurComplement() * fabs(true_delta_1),
