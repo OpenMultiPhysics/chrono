@@ -210,7 +210,19 @@ public:
 
             H += Kpfactor * (B.transpose() * C * B);
 
-            // ***TODO*** add the geometric tangent stiffness
+            // Geometric (initial stress) stiffness, from the dependence of B on F in Fi = - sum (B' * S * w * |J|):
+            // K_geo = (dN_i/dX' * S * dN_j/dX) * I for the nodes i, j, with S at the same F as the internal loads.
+            if (Kpfactor) {
+                ChStressTensor<> S_pk2;
+                material->ComputeStress(S_pk2, F, a_l, data.matpoints_data.size() ? data.matpoints_data[i_point].get() : nullptr, &data.element_data);
+                ChMatrix33d S;
+                S_pk2.ConvertToMatrix(S);
+                ChMatrixDynamic<> G = dNdX.transpose() * S * dNdX;
+                for (int i = 0; i < G.rows(); i++)
+                    for (int j = 0; j < G.cols(); j++)
+                        for (int k = 0; k < 3; k++)
+                            H(3 * i + k, 3 * j + k) += Kpfactor * G(i, j);
+            }
 
             if (Rpfactor)
                 H += Rpfactor * (B.transpose() * D * B);
