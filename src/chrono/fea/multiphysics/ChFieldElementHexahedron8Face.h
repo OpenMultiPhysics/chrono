@@ -125,25 +125,32 @@ public:
 
 
 private:
-
-    // utility
-    static std::array<int, 4>& GetFaceNodeMapping(int faceId) {
-        static std::array<int, 4> ifa0 = { 0, 4, 7, 3 };
-        static std::array<int, 4> ifa1 = { 1, 5, 6, 2 };
-        static std::array<int, 4> ifa2 = { 0, 1, 5, 4 };
-        static std::array<int, 4> ifa3 = { 2, 3, 7, 6 };
-        static std::array<int, 4> ifa4 = { 0, 3, 2, 1 };
-        static std::array<int, 4> ifa5 = { 4, 5, 6, 7 };
-        switch (faceId) {
-        case 0: return ifa0;
-        case 1: return ifa1;
-        case 2: return ifa2;
-        case 3: return ifa3;
-        case 4: return ifa4;
-        case 5: return ifa5;
-        default: return ifa5;
-        }
-    }
+  // utility: the nodes of each face, counterclockwise when seen from outside the element
+  // (so that (x1 - x0) x (x2 - x0) points outward, as needed e.g. by contact surfaces)
+  static std::array<int, 4>& GetFaceNodeMapping(int faceId) {
+      static std::array<int, 4> ifa0 = {0, 4, 7, 3};
+      static std::array<int, 4> ifa1 = {1, 2, 6, 5};
+      static std::array<int, 4> ifa2 = {0, 1, 5, 4};
+      static std::array<int, 4> ifa3 = {2, 3, 7, 6};
+      static std::array<int, 4> ifa4 = {0, 3, 2, 1};
+      static std::array<int, 4> ifa5 = {4, 5, 6, 7};
+      switch (faceId) {
+          case 0:
+              return ifa0;
+          case 1:
+              return ifa1;
+          case 2:
+              return ifa2;
+          case 3:
+              return ifa3;
+          case 4:
+              return ifa4;
+          case 5:
+              return ifa5;
+          default:
+              return ifa5;
+      }
+  }
 
     // utility: from  eta_face(u,v,0)  to  eta_volume(..,..,..)
     static ChVector3d ConvertFaceToVolumeCoords(int faceId, const ChVector3d& eta_face) {
