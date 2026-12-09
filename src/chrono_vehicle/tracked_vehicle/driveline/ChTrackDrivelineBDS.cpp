@@ -93,6 +93,17 @@ void ChTrackDrivelineBDS::Initialize(std::shared_ptr<ChChassis> chassis,
     m_clutch->SetModulation(0);
     sys->Add(m_clutch);
 
+    // Initialize shaft angular velocities based on the initial sprocket angular velocities.
+    // Note that the conical gear imposes w_differentialbox = t * w_driveshaft, with t its (negative) transmission ratio.
+    double omega_axle_L = track_left->GetSprocket()->GetAxle()->GetPosDt();
+    double omega_axle_R = track_right->GetSprocket()->GetAxle()->GetPosDt();
+
+    double omega_differentialbox = 0.5 * (omega_axle_L + omega_axle_R);
+    m_differentialbox->SetPosDt(omega_differentialbox);
+
+    double omega_driveshaft = omega_differentialbox / m_conicalgear->GetTransmissionRatio();
+    m_driveshaft->SetPosDt(omega_driveshaft);
+
     // Mark initialized
     ChPart::Initialize();
 }

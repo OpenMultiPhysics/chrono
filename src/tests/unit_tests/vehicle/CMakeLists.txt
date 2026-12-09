@@ -18,6 +18,8 @@ build_utests(YES "${TESTS}" "vehicle" "${LIBS}" "${UTILS}")
 # Tests that use the vehicle models
 if(CH_ENABLE_MODULE_VEHICLE_MODELS)
   set(MODEL_TESTS
+      utest_VEH_initial_speed
+      utest_VEH_mrole_wheel_spin
       utest_VEH_simple_driveline
   )
   build_utests(YES "${MODEL_TESTS}" "vehicle" "${LIBS};ChronoModels_vehicle" "${UTILS}")
