@@ -39,6 +39,7 @@ set(TESTS
     utest_FEA_corot_rayleigh_damping
     utest_FEA_bar_spring_tangent
     utest_FEA_lumped_mass
+    utest_FEA_explicit_lumping
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
