@@ -14,6 +14,8 @@ SET(TESTS
     utest_CH_item_lifecycle
     utest_CH_checkpoint
     utest_CH_spring_jacobians
+    utest_CH_pulley
+    utest_CH_link_lock_gear
 )
 
 if(CH_ENABLE_MODULE_PARDISO_MKL)

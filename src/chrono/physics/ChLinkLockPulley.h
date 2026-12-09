@@ -31,6 +31,7 @@ class ChApi ChLinkLockPulley : public ChLinkLockLock {
     double r2;        ///< radius of pulley in body 2
     double phase;     ///< mounting phase angle
     bool checkphase;  ///< keep pulleys always on phase
+    bool phase_setup_needed;  ///< set the phase from the configuration at the next update
 
     double a1;  ///< auxiliary, rotation of pulley 1
     double a2;  ///< auxiliary, rotation of pulley 2
@@ -75,6 +76,10 @@ class ChApi ChLinkLockPulley : public ChLinkLockLock {
 
     /// Set the initial phase of rotation of pulley 1.
     void SetPhase(double mset) { phase = mset; }
+
+    /// If SetEnforcePhase(true) but the correct initial phase to be used in SetPhase() is not known, call this
+    /// function once at setup: the phase is then set from the configuration of the pulleys at the first update.
+    void SetPhaseAutomatically() { phase_setup_needed = true; }
 
     /// If true, enforce check on exact phase between pulleys
     /// (otherwise after many simulation steps the phasing
@@ -162,7 +167,7 @@ class ChApi ChLinkLockPulley : public ChLinkLockLock {
     virtual void ArchiveIn(ChArchiveIn& archive_in) override;
 };
 
-CH_CLASS_VERSION(ChLinkLockPulley, 0)
+CH_CLASS_VERSION(ChLinkLockPulley, 1)
 
 }  // end namespace chrono
 
