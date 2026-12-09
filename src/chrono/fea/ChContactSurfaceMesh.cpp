@@ -174,9 +174,12 @@ void ChContactTriangleXYZ::ContactForceLoadResidual_F(const ChVector3d& F,
     ComputeUVfromP(abs_point, s2, s3);
     double s1 = 1 - s2 - s3;
 
-    R.segment(m_nodes[0]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s1;
-    R.segment(m_nodes[1]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s2;
-    R.segment(m_nodes[2]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s3;
+    if (!m_nodes[0]->IsFixed())
+        R.segment(m_nodes[0]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s1;
+    if (!m_nodes[1]->IsFixed())
+        R.segment(m_nodes[1]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s2;
+    if (!m_nodes[2]->IsFixed())
+        R.segment(m_nodes[2]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s3;
     // note: do nothing for torque T
 }
 
@@ -463,18 +466,21 @@ void ChContactTriangleXYZRot::ContactForceLoadResidual_F(const ChVector3d& F,
     ComputeUVfromP(abs_point, s2, s3);
     double s1 = 1 - s2 - s3;
 
-    R.segment(m_nodes[0]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s1;
-    R.segment(m_nodes[1]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s2;
-    R.segment(m_nodes[2]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s3;
+    if (!m_nodes[0]->IsFixed())
+        R.segment(m_nodes[0]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s1;
+    if (!m_nodes[1]->IsFixed())
+        R.segment(m_nodes[1]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s2;
+    if (!m_nodes[2]->IsFixed())
+        R.segment(m_nodes[2]->NodeGetOffsetVelLevel(), 3) += F.eigen() * s3;
 
     // in case also torque is used:
     if (!T.IsNull()) {
-        R.segment(m_nodes[0]->NodeGetOffsetVelLevel() + 3, 3) +=
-            (m_nodes[0]->TransformDirectionParentToLocal(T * s1)).eigen();
-        R.segment(m_nodes[1]->NodeGetOffsetVelLevel() + 3, 3) +=
-            (m_nodes[1]->TransformDirectionParentToLocal(T * s2)).eigen();
-        R.segment(m_nodes[2]->NodeGetOffsetVelLevel() + 3, 3) +=
-            (m_nodes[2]->TransformDirectionParentToLocal(T * s3)).eigen();
+        if (!m_nodes[0]->IsFixed())
+            R.segment(m_nodes[0]->NodeGetOffsetVelLevel() + 3, 3) += (m_nodes[0]->TransformDirectionParentToLocal(T * s1)).eigen();
+        if (!m_nodes[1]->IsFixed())
+            R.segment(m_nodes[1]->NodeGetOffsetVelLevel() + 3, 3) += (m_nodes[1]->TransformDirectionParentToLocal(T * s2)).eigen();
+        if (!m_nodes[2]->IsFixed())
+            R.segment(m_nodes[2]->NodeGetOffsetVelLevel() + 3, 3) += (m_nodes[2]->TransformDirectionParentToLocal(T * s3)).eigen();
     }
 }
 
@@ -730,9 +736,12 @@ void ChContactTriangleFieldXYZ::ContactForceLoadResidual_F(const ChVector3d& F, 
     ComputeUVfromP(abs_point, s2, s3);
     double s1 = 1 - s2 - s3;
 
-    R.segment(m_nodes[0]->DataGetOffsetVelLevel(), 3) += F.eigen() * s1;
-    R.segment(m_nodes[1]->DataGetOffsetVelLevel(), 3) += F.eigen() * s2;
-    R.segment(m_nodes[2]->DataGetOffsetVelLevel(), 3) += F.eigen() * s3;
+    if (!m_nodes[0]->IsFixed())
+        R.segment(m_nodes[0]->DataGetOffsetVelLevel(), 3) += F.eigen() * s1;
+    if (!m_nodes[1]->IsFixed())
+        R.segment(m_nodes[1]->DataGetOffsetVelLevel(), 3) += F.eigen() * s2;
+    if (!m_nodes[2]->IsFixed())
+        R.segment(m_nodes[2]->DataGetOffsetVelLevel(), 3) += F.eigen() * s3;
     // note: do nothing for torque T
 }
 
