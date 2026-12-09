@@ -26,6 +26,14 @@ if(CH_ENABLE_MODULE_VEHICLE_MODELS)
   build_utests(YES "${MODEL_TESTS}" "vehicle" "${LIBS};ChronoModels_vehicle" "${UTILS}")
 endif()
 
+# Tests that use the vehicle models
+if(CH_ENABLE_MODULE_VEHICLE_MODELS)
+  set(MODEL_TESTS
+      utest_VEH_marder_mesh_vis
+  )
+  build_utests(YES "${MODEL_TESTS}" "vehicle" "${LIBS};ChronoModels_vehicle" "${UTILS}")
+endif()
+
 # Run the SCM backend tests a second time with every GPU hidden. A library built with GPU support must then
 # select the CPU at run time, including when the GPU backend is requested explicitly. SCM_UTEST_EXPECT_NO_GPU=1
 # makes the test fail if a GPU is still visible.
