@@ -21,6 +21,7 @@ SET(TESTS
     utest_CH_constraint_tuple
     utest_CH_euler_linearized_damping
     utest_CH_newton_velocity_constraints
+    utest_CH_hht_iterative_solver
 )
 
 if(CH_ENABLE_MODULE_PARDISO_MKL)
