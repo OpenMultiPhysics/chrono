@@ -40,6 +40,7 @@ set(TESTS
     utest_FEA_bar_spring_tangent
     utest_FEA_lumped_mass
     utest_FEA_explicit_lumping
+    utest_FEA_rbe3
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
