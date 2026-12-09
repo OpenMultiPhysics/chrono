@@ -42,6 +42,7 @@ set(TESTS
     utest_FEA_explicit_lumping
     utest_FEA_rbe3
     utest_FEA_rbe2
+    utest_FEA_buckling_column
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
