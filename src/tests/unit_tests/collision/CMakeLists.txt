@@ -1,6 +1,9 @@
 set(TESTS
     utest_COLL_bullet_utils
     utest_COLL_bullet_rayhit
+    utest_COLL_bullet_ellipsoid
+    utest_COLL_bullet_box_box
+    utest_COLL_bullet_long_shapes
     utest_COLL_rounded_shapes
 )
 
@@ -53,5 +56,12 @@ endif()
 
 MESSAGE(STATUS "Add unit test programs for COLLISION")
 build_utests(YES "${TESTS}" "collision" "${LIBS}" "${BULLET_FILES}")
+
+# Tests that use Bullet types directly must use the same Bullet precision as the Chrono library
+if(CH_USE_BULLET_DOUBLE)
+    foreach(PROGRAM ${TESTS})
+        target_compile_definitions(${PROGRAM} PRIVATE BT_USE_DOUBLE_PRECISION)
+    endforeach()
+endif()
 
 
