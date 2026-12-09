@@ -23,6 +23,7 @@ SET(TESTS
     utest_CH_newton_velocity_constraints
     utest_CH_hht_iterative_solver
     utest_CH_newton_stiff_radiation
+    utest_CH_gyroscopic_torque
 )
 
 if(CH_ENABLE_MODULE_PARDISO_MKL)

@@ -40,6 +40,11 @@ TEST(ChBody, applied_loads) {
     ChVector3d gravity(0, 0, -9.81);
     sys.SetGravitationalAcceleration(gravity);
 
+    // Use an integrator with Newton iterations, for which the residual contains the exact gyroscopic torque w x J*w
+    // (with the single-evaluation integrators, such as the default linearized Euler, ChBody uses its linearly implicit
+    // approximation instead, see ChBody::ComputeGyro).
+    sys.SetTimestepperType(ChTimestepper::Type::EULER_IMPLICIT);
+
     double mass = 2;
     ChVector3d inertia(1, 2, 3);
     ChVector3d ang_vel_loc(0.5, -1.0, 2.0);
