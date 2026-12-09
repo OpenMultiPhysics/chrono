@@ -87,8 +87,11 @@ void ChSimpleTrackDriveline::Synchronize(double time, const DriverInputs& driver
     if (!m_connected)
         return;
 
-    // Set driveshaft speed (output to transmission)
-    m_driveshaft_speed = 0.5 * (m_shaft_left->GetPosDt() + m_shaft_right->GetPosDt());
+    // Set driveshaft speed (output to transmission).
+    // The sprocket axle shafts spin opposite to the sprockets and are driven by the negative of the sprocket torque, so
+    // that a positive driveshaft speed and torque correspond to forward motion and traction (as in the shafts-based
+    // drivelines).
+    m_driveshaft_speed = -0.5 * (m_shaft_left->GetPosDt() + m_shaft_right->GetPosDt());
 
     // Split the axle torques for the corresponding left/right sprockets and apply
     // them to the sprocket axle shafts.
