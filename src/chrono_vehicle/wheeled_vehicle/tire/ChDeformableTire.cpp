@@ -84,8 +84,17 @@ TerrainForce ChDeformableTire::GetTireForce() const {
 }
 
 TerrainForce ChDeformableTire::ReportTireForceLocal(ChTerrain* terrain, ChCoordsys<>& tire_frame) const {
-    std::cerr << "ChDeformableTire::ReportTireForceLocal not implemented." << std::endl;
-    throw std::runtime_error("ChDeformableTire::ReportTireForceLocal not implemented.");
+    // A loaded deformable tire deflects, so its undeformed outer disc reaches below the terrain when in contact. The
+    // contact surface extends beyond the mesh by its node radius (node cloud) or thickness (triangle mesh), so a
+    // stiff tire can carry load while its undeformed disc is still above the terrain by up to that amount.
+    ChCoordsys<> frame;
+    double depth;
+    if (!CalculateContactFrame(terrain, frame, depth) || depth <= -m_contact_surface_dim)
+        return TerrainForce();
+
+    // Resultant of the tire-wheel connection reactions (global frame, at the wheel center) in the tire frame.
+    tire_frame = frame;
+    return TransformToTireFrame(ReportTireForce(terrain), frame);
 }
 
 }  // end namespace vehicle
