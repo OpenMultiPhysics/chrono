@@ -6,6 +6,7 @@ set(TESTS
     utest_SMC_sliding_gravity
     utest_SMC_spinning_gravity
     utest_SMC_stacking
+    utest_SMC_stiff_rolling
     utest_SMC_sphere_sphere
 )
 

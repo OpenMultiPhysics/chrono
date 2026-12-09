@@ -26,6 +26,7 @@
 #include "chrono/physics/ChContactContainerSMC.h"
 #include "chrono/physics/ChSystemNSC.h"
 #include "chrono/physics/ChSystemSMC.h"
+#include "chrono/solver/ChDirectSolverLS.h"
 #include "chrono/utils/ChUtilsCreators.h"
 
 #include "gtest/gtest.h"
@@ -62,6 +63,10 @@ ContactForceTest::ContactForceTest() {
             sys->SetContactForceModel(force_model);
             sys->SetTangentialDisplacementModel(tdispl_model);
             sys->SetContactStiff(stiff_contact);
+            // Stiff contact adds the contact force Jacobians to the system, which requires a solver that supports
+            // stiffness and damping matrices
+            if (stiff_contact)
+                sys->SetSolver(chrono_types::make_shared<ChSolverSparseLU>());
             system = sys;
 
             float young_modulus = 2e4f;
@@ -180,7 +185,10 @@ ContactForceTest::ContactForceTest() {
 
 TEST_P(ContactForceTest, simulate) {
     double end_time = 3.0;     // total simulation time
-    double start_time = 0.25;  // start check after this period
+    // Start the check after this period. With stiff SMC contact, the balls approach the static penetration by creep: the
+    // effective mass of a contact with the fixed container is the mass of a ball, so the given damping per unit mass makes
+    // the contacts overdamped (damping ratio about 4).
+    double start_time = 0.5;
     double time_step = 5e-3;
 
     double rtol = 1e-3;  // validation relative error

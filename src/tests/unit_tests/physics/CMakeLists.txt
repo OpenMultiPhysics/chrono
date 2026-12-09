@@ -15,6 +15,7 @@ SET(TESTS
     utest_CH_checkpoint
     utest_CH_spring_jacobians
     utest_CH_smc_restitution
+    utest_CH_smc_stiff_contact
 )
 
 if(CH_ENABLE_MODULE_PARDISO_MKL)
