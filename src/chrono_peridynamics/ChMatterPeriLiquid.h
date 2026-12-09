@@ -40,9 +40,10 @@ static double W_sq_visco(double r, double h) {
         return 0;
 }
 
+// Gradient of the spiky kernel W(|r|) with respect to r = x_B - x_A.
 static void W_gr_press(ChVector3d& Wresult, const ChVector3d& r, const double r_length, const double h) {
-    if (r_length < h) {
-        Wresult = r;
+    if (r_length > 0 && r_length < h) {
+        Wresult = r / r_length;
         Wresult *= -(45.0 / (CH_PI * pow(h, 6))) * pow((h - r_length), 2.0);
     } else
         Wresult = VNULL;
@@ -107,8 +108,8 @@ class /*ChApiPeridynamics*/ ChVisualPeriLiquid : public ChGlyphs {
     void AttachDensity(double min = 0, double max = 1000, std::string mname = "Density") {
         density_property = new ChPropertyScalar;
         density_property->min = min;
-        acc_property->max = max;
-        acc_property->name = mname;
+        density_property->max = max;
+        density_property->name = mname;
         this->m_properties.push_back(density_property);
     }
 

@@ -44,18 +44,32 @@ ChNodePeri::ChNodePeri(const ChNodePeri& other) : ChNodeFEAxyz(other) {
 
 ChNodePeri::~ChNodePeri() {}
 
+static void UpdateCollisionRadii(const std::shared_ptr<ChCollisionModel>& model, double h_rad, double coll_rad) {
+    if (!model)
+        return;
+
+    double aabb_rad = h_rad / 2;  // to avoid too many pairs: bounding boxes hemisizes will sum
+    double out_envelope = std::max(0.0, aabb_rad - coll_rad);
+
+    if (model->GetNumShapes() > 0) {
+        if (auto mshape = std::dynamic_pointer_cast<ChCollisionShapeSphere>(model->GetShapeInstance(0).shape))
+            mshape->GetGeometry().rad = coll_rad;
+    }
+    model->SetSafeMargin(coll_rad);
+    model->SetEnvelope(out_envelope);
+
+    if (auto bt_model = dynamic_cast<ChCollisionModelBullet*>(model->GetImplementation()))
+        bt_model->SetSphereRadius(coll_rad, out_envelope);
+}
+
 void ChNodePeri::SetHorizonRadius(double mr) {
     h_rad = mr;
-    double aabb_rad = h_rad / 2;  // to avoid too many pairs: bounding boxes hemisizes will sum
-    if (auto mshape = std::dynamic_pointer_cast<ChCollisionModelBullet>(GetCollisionModel()->GetShapeInstance(0).shape))
-        mshape->SetSphereRadius(coll_rad, std::max(0.0, aabb_rad - coll_rad));
+    UpdateCollisionRadii(GetCollisionModel(), h_rad, coll_rad);
 }
 
 void ChNodePeri::SetCollisionRadius(double mr) {
     coll_rad = mr;
-    double aabb_rad = h_rad / 2;  // to avoid too many pairs: bounding boxes hemisizes will sum
-    if (auto mshape = std::dynamic_pointer_cast<ChCollisionModelBullet>(GetCollisionModel()->GetShapeInstance(0).shape))
-        mshape->SetSphereRadius(coll_rad, std::max(0.0, aabb_rad - coll_rad));
+    UpdateCollisionRadii(GetCollisionModel(), h_rad, coll_rad);
 }
 
 // -----------------------------------------------------------------------------
@@ -87,14 +101,15 @@ ChVector3d ChNodePeri::GetContactPointSpeed(const ChVector3d& abs_point) {
 }
 
 ChFrame<> ChNodePeri::GetCollisionModelFrame() {
-    return ChFrame<>(this->pos, QNULL);
+    return ChFrame<>(this->pos, QUNIT);
 }
 
 void ChNodePeri::ContactForceLoadResidual_F(const ChVector3d& F,
                                             const ChVector3d& T,
                                             const ChVector3d& abs_point,
                                             ChVectorDynamic<>& R) {
-    R.segment(NodeGetOffsetVelLevel(), 3) += F.eigen();
+    if (!IsFixed())
+        R.segment(NodeGetOffsetVelLevel(), 3) += F.eigen();
 }
 
 void ChNodePeri::ContactComputeQ(const ChVector3d& F,
@@ -103,8 +118,8 @@ void ChNodePeri::ContactComputeQ(const ChVector3d& F,
                                  const ChState& state_x,
                                  ChVectorDynamic<>& Q,
                                  int offset) {
+    // a node has only 3 translational coordinates: the torque is not used
     Q.segment(offset, 3) = F.eigen();
-    Q.segment(offset + 3, 3) = VNULL.eigen();
 }
 
 void ChNodePeri::ComputeJacobianForContactPart(const ChVector3d& abs_point,
