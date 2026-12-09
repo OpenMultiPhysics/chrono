@@ -12,6 +12,8 @@ set(TESTS
     utest_MCORE_narrowphase
     utest_MCORE_jacobians
     utest_MCORE_contact_forces
+    utest_MCORE_remove_items
+    utest_MCORE_ray_convex
 )
 
 set(UTILS
