@@ -144,14 +144,15 @@ CH_SENSOR_API void ChFilterMagnetometerUpdate::Apply() {
         beta = std::asin(std::cos(phi - phi_0) * (std::cos(theta_0) / sin_theta_m));
     }
 
-    // get magnetic field in sensor frame
+    // get magnetic field in the world frame
     double H = B_abs * std::cos(alpha);
     ChVector3d mag_field = {H * std::cos(beta), H * std::sin(beta), B_abs * std::sin(alpha)};
 
+    // express the magnetic field in the sensor frame
     double ang;
     ChVector3d axis;
     m_magSensor->m_keyframes[0].GetRot().GetAngleAxis(ang, axis);
-    ChVector3d mag_field_sensor = m_magSensor->m_keyframes[0].GetRot().Rotate(mag_field);
+    ChVector3d mag_field_sensor = m_magSensor->m_keyframes[0].GetRot().RotateBack(mag_field);
 
     if (m_noise_model) {
         m_noise_model->AddNoise(mag_field_sensor);
