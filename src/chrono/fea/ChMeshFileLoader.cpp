@@ -722,8 +722,13 @@ void ChMeshFileLoader::BSTShellFromObjFile(
     ChMatrix33<> rot_transform                              // optional rotation/scaling of imported mesh
 ) {
     auto mmesh = ChTriangleMeshConnected::CreateFromWavefrontFile(std::string(filename), false, false);
+    if (!mmesh)
+        throw std::invalid_argument("ERROR opening OBJ file: " + std::string(filename) + "\n");
+
     const auto& v_indices = mmesh->m_face_v_indices;
 
+    // Neighbouring triangles across each edge. A boundary edge has only one triangle (the other is -1) and gives no
+    // neighbouring node. An edge shared by more than two triangles couples only the two triangles reported for it.
     std::map<std::pair<int, int>, std::pair<int, int>> winged_edges;
     mmesh->ComputeWingedEdges(winged_edges);
 
@@ -732,8 +737,7 @@ void ChMeshFileLoader::BSTShellFromObjFile(
         ChVector3d pos = mmesh->m_vertices[i];
         pos = rot_transform * pos;
         pos += pos_transform;
-        auto mnode = chrono_types::make_shared<ChNodeFEAxyz>();
-        mnode->SetPos(pos);
+        auto mnode = chrono_types::make_shared<ChNodeFEAxyz>(pos);  // also the reference position of the node
         mesh->AddNode(mnode);
         shapenodes.push_back(mnode);  // for future reference when adding faces
     }
@@ -758,11 +762,12 @@ void ChMeshFileLoader::BSTShellFromObjFile(
         std::shared_ptr<ChNodeFEAxyz> node5 = nullptr;
         int itri = -1;
         int ivert = -1;
-        if (winged_edges[medge0].second == j)
-            itri = winged_edges[medge0].first;
-        else
-            itri = winged_edges[medge0].second;
-        for (int vi = 0; vi < 3; ++vi) {
+        const auto& wing0 = winged_edges[medge0];
+        if (wing0.first == (int)j)
+            itri = wing0.second;
+        else if (wing0.second == (int)j)
+            itri = wing0.first;
+        for (int vi = 0; itri != -1 && vi < 3; ++vi) {
             if (v_indices[itri][vi] != medge0.first && v_indices[itri][vi] != medge0.second)
                 ivert = v_indices[itri][vi];
         }
@@ -771,11 +776,12 @@ void ChMeshFileLoader::BSTShellFromObjFile(
 
         itri = -1;
         ivert = -1;
-        if (winged_edges[medge1].second == j)
-            itri = winged_edges[medge1].first;
-        else
-            itri = winged_edges[medge1].second;
-        for (int vi = 0; vi < 3; ++vi) {
+        const auto& wing1 = winged_edges[medge1];
+        if (wing1.first == (int)j)
+            itri = wing1.second;
+        else if (wing1.second == (int)j)
+            itri = wing1.first;
+        for (int vi = 0; itri != -1 && vi < 3; ++vi) {
             if (v_indices[itri][vi] != medge1.first && v_indices[itri][vi] != medge1.second)
                 ivert = v_indices[itri][vi];
         }
@@ -784,11 +790,12 @@ void ChMeshFileLoader::BSTShellFromObjFile(
 
         itri = -1;
         ivert = -1;
-        if (winged_edges[medge2].second == j)
-            itri = winged_edges[medge2].first;
-        else
-            itri = winged_edges[medge2].second;
-        for (int vi = 0; vi < 3; ++vi) {
+        const auto& wing2 = winged_edges[medge2];
+        if (wing2.first == (int)j)
+            itri = wing2.second;
+        else if (wing2.second == (int)j)
+            itri = wing2.first;
+        for (int vi = 0; itri != -1 && vi < 3; ++vi) {
             if (v_indices[itri][vi] != medge2.first && v_indices[itri][vi] != medge2.second)
                 ivert = v_indices[itri][vi];
         }
