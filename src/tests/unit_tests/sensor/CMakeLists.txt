@@ -8,6 +8,7 @@
 # also build in a sensor module with no ray-tracing backend selected.
 set(TESTS
     utest_SEN_gps
+    utest_SEN_imu              # IMU readings in the sensor frame vs closed-form values
     utest_SEN_rng_streams      # RNG stream-id packing and derivation; no rendering involved
 )
 
