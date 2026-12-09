@@ -25,6 +25,7 @@ SET(TESTS
     utest_CH_hht_iterative_solver
     utest_CH_newton_stiff_radiation
     utest_CH_gyroscopic_torque
+    utest_CH_elastic_gear
 )
 
 if(CH_ENABLE_MODULE_PARDISO_MKL)
