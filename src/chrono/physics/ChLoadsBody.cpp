@@ -423,13 +423,28 @@ ChLoadBodyBodyBushingPlastic::ChLoadBodyBodyBushingPlastic(std::shared_ptr<ChBod
                                                            const ChVector3d& stiffness,
                                                            const ChVector3d& damping,
                                                            const ChVector3d& plastic_yield)
-    : ChLoadBodyBodyBushingSpherical(bodyA, bodyB, abs_application, stiffness, damping),
-      yield(plastic_yield),
-      plastic_def(VNULL) {}
+    : ChLoadBodyBodyBushingSpherical(bodyA, bodyB, abs_application, stiffness, damping), yield(plastic_yield), plastic_def(VNULL), plastic_def_old(VNULL) {}
+
+void ChLoadBodyBodyBushingPlastic::LoadIntStateOnEndStep(double time) {
+    // Evaluate the load at the current state (the last evaluation may be a perturbed state of a finite-difference
+    // Jacobian), then commit the plastic deformation reached there
+    ChState state_x(LoadGetNumCoordsPosLevel(), nullptr);
+    LoadGetStateBlock_x(state_x);
+    ChStateDelta state_w(LoadGetNumCoordsVelLevel(), nullptr);
+    LoadGetStateBlock_w(state_w);
+    ComputeQ(&state_x, &state_w);
+
+    plastic_def_old = plastic_def;
+}
 
 void ChLoadBodyBodyBushingPlastic::ComputeBodyBodyForceTorque(const ChFrameMoving<>& rel_AB,
                                                               ChVector3d& loc_force,
                                                               ChVector3d& loc_torque) {
+    // Return mapping from the plastic deformation committed at the end of the last step, so that the force depends
+    // only on the current state and repeated evaluations within a step (Newton iterations, finite-difference
+    // Jacobian) do not change the plastic state.
+    plastic_def = plastic_def_old;
+
     loc_force = (rel_AB.GetPos() - plastic_def) * stiffness  // element-wise product!
                 + rel_AB.GetPosDt() * damping;               // element-wise product!
 

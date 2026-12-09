@@ -38,6 +38,7 @@ SET(TESTS
     utest_CH_smc_stiff_contact
     utest_CH_smc_iterating_integrator
     utest_CH_smc_flores_perko
+    utest_CH_bushing_plastic
 )
 
 if(CH_ENABLE_MODULE_PARDISO_MKL)
