@@ -54,6 +54,13 @@ class CH_MODELS_API Kraz_tractor : public ChWheeledVehicle {
     double GetShockLength(int axle, VehicleSide side) const;
     double GetShockVelocity(int axle, VehicleSide side) const;
 
+    /// Set the initial angular velocities of the wheels (left and right wheel of each axle, front to back).
+    /// This function must be called before Initialize.
+    void SetInitWheelAngVel(const std::vector<double>& omega) {
+        assert(omega.size() == 6);
+        m_omega = omega;
+    }
+
     virtual void Initialize(const ChCoordsys<>& chassisPos, double chassisFwdVel = 0) override;
 
     // Log debugging information
@@ -62,6 +69,8 @@ class CH_MODELS_API Kraz_tractor : public ChWheeledVehicle {
 
   private:
     void Create(bool fixed, CollisionType chassis_collision_type);
+
+    std::vector<double> m_omega;
 };
 
 /// @} vehicle_models_kraz

@@ -31,12 +31,11 @@ namespace kraz {
 
 // -----------------------------------------------------------------------------
 Kraz_tractor::Kraz_tractor(bool fixed, CollisionType chassis_collision_type, ChContactMethod contactMethod)
-    : ChWheeledVehicle("KrazTractor", contactMethod) {
+    : ChWheeledVehicle("KrazTractor", contactMethod), m_omega({0, 0, 0, 0, 0, 0}) {
     Create(fixed, chassis_collision_type);
 }
 
-Kraz_tractor::Kraz_tractor(ChSystem* system, bool fixed, CollisionType chassis_collision_type)
-    : ChWheeledVehicle("KrazTractor", system) {
+Kraz_tractor::Kraz_tractor(ChSystem* system, bool fixed, CollisionType chassis_collision_type) : ChWheeledVehicle("KrazTractor", system), m_omega({0, 0, 0, 0, 0, 0}) {
     Create(fixed, chassis_collision_type);
 }
 
@@ -95,10 +94,10 @@ void Kraz_tractor::Initialize(const ChCoordsys<>& chassisPos, double chassisFwdV
     m_steerings[0]->Initialize(m_chassis, ChVector3d(0, 0, 0), ChQuaternion<>(1, 0, 0, 0));
 
     // Initialize the axle subsystems.
-    m_axles[0]->Initialize(m_chassis, nullptr, m_steerings[0], ChVector3d(0.0, 0, 0), ChVector3d(0), 0.0);
+    m_axles[0]->Initialize(m_chassis, nullptr, m_steerings[0], ChVector3d(0.0, 0, 0), ChVector3d(0), 0.0, m_omega[0], m_omega[1]);
     const double twin_tire_dist = 0.33528;  // Michelin for 12.00 R 20
-    m_axles[1]->Initialize(m_chassis, nullptr, nullptr, ChVector3d(-4.08, 0, 0), ChVector3d(0), twin_tire_dist);
-    m_axles[2]->Initialize(m_chassis, nullptr, nullptr, ChVector3d(-5.48, 0, 0), ChVector3d(0), twin_tire_dist);
+    m_axles[1]->Initialize(m_chassis, nullptr, nullptr, ChVector3d(-4.08, 0, 0), ChVector3d(0), twin_tire_dist, m_omega[2], m_omega[3]);
+    m_axles[2]->Initialize(m_chassis, nullptr, nullptr, ChVector3d(-5.48, 0, 0), ChVector3d(0), twin_tire_dist, m_omega[4], m_omega[5]);
 
     // Initialize the driveline subsystem (6x4 = rear axles are driven)
     std::vector<int> driven_susp = {1, 2};

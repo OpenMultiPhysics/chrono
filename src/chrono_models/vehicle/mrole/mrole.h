@@ -68,6 +68,8 @@ class CH_MODELS_API mrole {
 
     void SetInitPosition(const ChCoordsys<>& pos) { m_initPos = pos; }
     void SetInitFwdVel(double fwdVel) { m_initFwdVel = fwdVel; }
+    /// Set the initial angular velocities of the wheels: one value per wheel (left and right of each axle, front to
+    /// back), or 4 values (front-left, front-right, rear-left, rear-right) applied to all front and all rear axles.
     void SetInitWheelAngVel(const std::vector<double>& omega) { m_initOmega = omega; }
 
     void SetTireStepSize(double step_size) { m_tire_step_size = step_size; }

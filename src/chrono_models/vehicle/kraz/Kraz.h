@@ -52,6 +52,8 @@ class CH_MODELS_API Kraz {
 
     void SetInitPosition(const ChCoordsys<>& pos) { m_initPos = pos; }
     void SetInitFwdVel(double fwdVel) { m_initFwdVel = fwdVel; }
+    /// Set the initial angular velocities of the tractor wheels (left and right wheel of each of the 3 axles).
+    /// The trailer wheels are given the angular velocity of rolling without slip on their tires.
     void SetInitWheelAngVel(const std::vector<double>& omega) { m_initOmega = omega; }
 
     void SetTireCollisionType(ChTire::CollisionType collision_type) { m_tire_collision_type = collision_type; }

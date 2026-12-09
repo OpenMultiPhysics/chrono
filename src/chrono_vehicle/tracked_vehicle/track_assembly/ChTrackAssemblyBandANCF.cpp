@@ -24,6 +24,8 @@
 
 #include "chrono_vehicle/tracked_vehicle/track_assembly/ChTrackAssemblyBandANCF.h"
 
+#include "chrono/fea/ChNodeFEAxyzDD.h"
+
 using namespace chrono::fea;
 
 using std::cout;
@@ -246,6 +248,23 @@ void ChTrackAssemblyBandANCF::Initialize(std::shared_ptr<ChChassis> chassis,
                                          const ChVector3d& location,
                                          bool create_shoes) {
     ChTrackAssembly::Initialize(chassis, location, create_shoes);
+
+    // Give the web mesh nodes of each track shoe the rigid-body motion of its tread body (which the base class
+    // initializes consistent with the chassis velocity). Gradient coordinates rotate with the tread body.
+    for (size_t s = 0; s < m_shoes.size(); s++) {
+        auto tread = m_shoes[s]->GetShoeBody();
+        const ChVector3d& omega = tread->GetAngVelParent();
+        unsigned int end = (s + 1 < m_shoes.size()) ? m_shoes[s + 1]->m_starting_node_index : m_track_mesh->GetNumNodes();
+        for (unsigned int i = m_shoes[s]->m_starting_node_index; i < end; i++) {
+            auto node = std::dynamic_pointer_cast<ChNodeFEAxyzD>(m_track_mesh->GetNode(i));
+            if (!node)
+                continue;
+            node->SetPosDt(tread->PointSpeedLocalToParent(tread->TransformPointParentToLocal(node->GetPos())));
+            node->SetSlope1Dt(Vcross(omega, node->GetSlope1()));
+            if (auto nodeDD = std::dynamic_pointer_cast<ChNodeFEAxyzDD>(node))
+                nodeDD->SetSlope2Dt(Vcross(omega, nodeDD->GetSlope2()));
+        }
+    }
 
     auto element_type = m_shoes[0]->GetElementType();
     int element_dof = (element_type == ChTrackShoeBandANCF::ElementType::ANCF_4 ? 24 : 72);

@@ -56,6 +56,10 @@ void ChTrackedVehicle::Initialize(const ChCoordsys<>& chassisPos, double chassis
     ChVehicle::Initialize(chassisPos, chassisFwdVel);
 }
 
+double ChTrackedVehicle::GetDriveshaftSpeed() const {
+    return (m_driveline && m_driveline->IsInitialized()) ? m_driveline->GetOutputDriveshaftSpeed() : 0;
+}
+
 // Update the state of this vehicle at the current time. The vehicle system is provided the current driver inputs
 // (throttle between 0 and 1, steering between -1 and +1, braking between 0 and 1). This version is used when the
 // track-terrain interaction is handled by Chrono, within the same ChSystem. In this case, the track-terrain interaction

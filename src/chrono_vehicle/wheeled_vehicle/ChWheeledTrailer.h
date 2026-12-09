@@ -85,11 +85,14 @@ class CH_VEHICLE_API ChWheeledTrailer {
     /// Initialize this trailer relative to the specified front chassis.
     /// This base class implementation only initializes the trailer chassis and connector subsystems.
     /// Derived classes must extend this function to initialize the axle subsystems.
+    /// The trailer chassis and the axle bodies start with the velocity of the front chassis.
     virtual void Initialize(std::shared_ptr<ChChassis> frontChassis);
 
     /// Initialize the given tire and attach it to the specified wheel.
     /// Optionally, specify tire visualization mode and tire-terrain collision detection method.
     /// This function should be called only after trailer initialization.
+    /// If the trailer moves and the wheel does not spin, the wheel is given the angular velocity of rolling without
+    /// slip on the tire radius.
     void InitializeTire(std::shared_ptr<ChTire> tire,
                         std::shared_ptr<ChWheel> wheel,
                         VisualizationType tire_vis = VisualizationType::PRIMITIVES,
