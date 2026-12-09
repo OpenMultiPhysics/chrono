@@ -317,13 +317,132 @@ jobs:
           if [ "${{ runner.os }}" = "macOS" ]; then
             HDF5_LIC_SRC="$(brew --prefix hdf5)"
             HDF5_LIC_FILES="$(find -L "$HDF5_LIC_SRC" -maxdepth 2 -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' \))"
+            [ -n "$HDF5_LIC_FILES" ] || { echo "::error::HDF5 license file not found"; exit 1; }
+            # all of them: HDF5 ships more than one license text (e.g. COPYING and COPYING_LBNL_HDF5)
+            printf '%s\n' "$HDF5_LIC_FILES" | while IFS= read -r f; do cp "$f" "$PREFIX/licenses/hdf5/"; done
           else
-            # conda-forge keeps the license files of a package in <pkgs>/<package>-<version>-<build>/info/licenses
-            HDF5_LIC_FILES="$(find "$RUNNER_TEMP/micromamba" -path '*/pkgs/hdf5-*/info/licenses/*' -type f)"
+            # conda-forge puts package license files in <pkgs>/<pkg>/info/licenses; setup-micromamba
+            # may store pkgs outside micromamba-root-path or omit pkgs altogether on an environment
+            # cache hit, so locate them via conda-meta and fall back to extracting the installed
+            # package archive when the local package cache is absent.
+            if [ "${{ runner.os }}" = "Linux" ]; then
+              HDF5_ENV="$RUNNER_TEMP/micromamba/envs/hdf5"
+            else
+              HDF5_ENV="$RUNNER_TEMP/micromamba/envs/mkl"
+            fi
+            HDF5_LIC_OUT="$PREFIX/licenses/hdf5"
+            if command -v cygpath >/dev/null 2>&1; then
+              HDF5_ENV="$(cygpath -m "$HDF5_ENV")"
+              HDF5_LIC_OUT="$(cygpath -m "$HDF5_LIC_OUT")"
+            fi
+            if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+              PY=python3
+            else
+              PY=python
+            fi
+            "$PY" - "$HDF5_ENV" "$HDF5_LIC_OUT" <<'PYEOF'
+          import glob, json, os, shutil, subprocess, sys, tarfile, tempfile, urllib.request
+
+          env_dir, out_dir = sys.argv[1], sys.argv[2]
+          meta_dir = os.path.join(env_dir, "conda-meta")
+          records = []
+          for path in sorted(glob.glob(os.path.join(meta_dir, "*.json"))):
+              with open(path, encoding="utf-8") as fh:
+                  rec = json.load(fh)
+              if rec.get("name") in ("hdf5", "libhdf5"):
+                  records.append((os.path.basename(path)[:-5], rec))
+
+          def copy_from_pkg_dir(pkg_dir):
+              copied = 0
+              lic_dir = os.path.join(pkg_dir, "info", "licenses")
+              if os.path.isdir(lic_dir):
+                  for base, _, files in os.walk(lic_dir):
+                      for name in sorted(files):
+                          src = os.path.join(base, name)
+                          rel = os.path.relpath(src, lic_dir).replace(os.sep, "_")
+                          shutil.copyfile(src, os.path.join(out_dir, rel))
+                          copied += 1
+              if copied == 0:
+                  info_dir = os.path.join(pkg_dir, "info")
+                  if os.path.isdir(info_dir):
+                      for name in sorted(os.listdir(info_dir)):
+                          low = name.lower()
+                          src = os.path.join(info_dir, name)
+                          if os.path.isfile(src) and (low.startswith("license") or low.startswith("copying")):
+                              shutil.copyfile(src, os.path.join(out_dir, name))
+                              copied += 1
+              return copied
+
+          def find_micromamba():
+              runner_temp = os.environ.get("RUNNER_TEMP", "")
+              candidates = [
+                  os.environ.get("MAMBA_EXE"),
+                  shutil.which("micromamba"),
+                  os.path.expanduser("~/micromamba-bin/micromamba"),
+                  os.path.expanduser("~/micromamba-bin/micromamba.exe"),
+                  os.path.join(runner_temp, "micromamba-bin", "micromamba") if runner_temp else None,
+                  os.path.join(runner_temp, "micromamba-bin", "micromamba.exe") if runner_temp else None,
+              ]
+              for c in candidates:
+                  if c and os.path.isfile(c):
+                      return c
+              return None
+
+          cache_roots = []
+          for raw in os.environ.get("CONDA_PKGS_DIRS", "").split(os.pathsep):
+              if raw:
+                  cache_roots.append(raw)
+          for root in (
+              os.environ.get("MAMBA_ROOT_PREFIX"),
+              os.path.join(os.environ.get("RUNNER_TEMP", ""), "micromamba"),
+              os.path.expanduser("~/micromamba"),
+          ):
+              if root:
+                  cache_roots.append(os.path.join(root, "pkgs"))
+          cache_roots.append(os.path.expanduser("~/micromamba_pkgs"))
+
+          total = 0
+          for stem, rec in records:
+              n = 0
+              pkg_dirs = [rec.get("extracted_package_dir")] + [os.path.join(c, stem) for c in cache_roots]
+              for d in pkg_dirs:
+                  if d and os.path.isdir(d):
+                      n = copy_from_pkg_dir(d)
+                      if n:
+                          break
+              if n == 0:
+                  for rel in rec.get("files", []):
+                      low = os.path.basename(rel).lower()
+                      if low.startswith("license") or low.startswith("copying"):
+                          src = os.path.join(env_dir, rel)
+                          if os.path.isfile(src):
+                              shutil.copyfile(src, os.path.join(out_dir, os.path.basename(rel)))
+                              n += 1
+              if n == 0 and rec.get("url"):
+                  url = rec["url"]
+                  suffix = ".conda" if url.endswith(".conda") else ".tar.bz2"
+                  with tempfile.TemporaryDirectory() as tmp:
+                      archive = os.path.join(tmp, stem + suffix)
+                      extract_dir = os.path.join(tmp, "extracted")
+                      os.makedirs(extract_dir, exist_ok=True)
+                      urllib.request.urlretrieve(url, archive)
+                      mm = find_micromamba()
+                      if mm:
+                          subprocess.run([mm, "package", "extract", archive, extract_dir], check=True)
+                      elif suffix == ".tar.bz2":
+                          with tarfile.open(archive, "r:bz2") as tf:
+                              tf.extractall(extract_dir)
+                      else:
+                          raise RuntimeError(f"micromamba not found to extract {archive}")
+                      n = copy_from_pkg_dir(extract_dir)
+              total += n
+
+          if total == 0:
+              print(f"::error::HDF5 license file not found (env={env_dir}, records={[s for s, _ in records]})")
+              sys.exit(1)
+          print(f"== Copied {total} HDF5 license file(s) to {out_dir}")
+          PYEOF
           fi
-          [ -n "$HDF5_LIC_FILES" ] || { echo "::error::HDF5 license file not found"; exit 1; }
-          # all of them: HDF5 ships more than one license text (e.g. COPYING and COPYING_LBNL_HDF5)
-          printf '%s\n' "$HDF5_LIC_FILES" | while IFS= read -r f; do cp "$f" "$PREFIX/licenses/hdf5/"; done
 
           PKG_FILE="$RUNNER_TEMP/chrono-${{ matrix.name }}.${{ matrix.ext }}"
           WIN_PKG_FILE="$PKG_FILE"
