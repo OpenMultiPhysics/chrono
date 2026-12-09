@@ -21,6 +21,8 @@ set(TESTS
 	utest_FEA_ANCFhexa_3843_Formulation
     utest_FEA_ANCFhexa_3813_9
     utest_FEA_node_accumulators
+    utest_FEA_smc_contact_energy
+    utest_FEA_mesh_mass_properties
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
