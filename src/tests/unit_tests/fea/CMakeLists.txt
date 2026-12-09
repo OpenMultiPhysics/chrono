@@ -38,6 +38,7 @@ set(TESTS
     utest_FEA_tetra_poisson_dielectric
     utest_FEA_corot_rayleigh_damping
     utest_FEA_bar_spring_tangent
+    utest_FEA_lumped_mass
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
