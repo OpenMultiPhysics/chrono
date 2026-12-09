@@ -19,9 +19,12 @@
 #include "chrono/core/ChMatrix.h"
 #include "chrono/core/ChTimer.h"
 
+#include <complex>
 #include <vector>
 
 namespace chrono {
+
+class ChAssembly;
 
 /// @addtogroup chrono_physics
 /// @{
@@ -76,6 +79,27 @@ class ChApi ChModalAnalysis {
 
     /// Get cumulative time for post-solver solution postprocessing.
     double GetTimeSolutionPostProcessing() const { return m_timer_solution_postprocessing(); }
+
+    /// Compute the generalized (modal) masses m_k = phi_k^T * M * phi_k of the given mode shapes, one per column of
+    /// 'modes'. Only the leading M.rows() rows of each column are used, so eigenvectors returned with
+    /// SetClipPositionCoords(false) are accepted too.
+    /// The masses refer to the scaling of the given shapes: a shape scaled by c has modal mass c^2 * m_k. The modes of
+    /// ChModalAnalysisUndamped with ChGeneralizedEigenSolverLanczos are mass-normalized (unit modal masses); rescale the
+    /// shapes first (e.g. to unit maximum displacement) to get the modal mass of another normalization.
+    static void ComputeModalMasses(const ChSparseMatrix& M, const ChMatrixDynamic<double>& modes, ChVectorDynamic<double>& masses);
+
+    /// Compute the generalized (modal) masses m_k = Re(phi_k^H * M * phi_k) of the given complex mode shapes, such as
+    /// those of ChModalAnalysisDamped. With phi_k = a + i*b, m_k = a^T * M * a + b^T * M * b, which does not depend on
+    /// the phase of the shape: a shape scaled by a complex c has modal mass |c|^2 * m_k.
+    static void ComputeModalMasses(const ChSparseMatrix& M, const ChMatrixDynamic<std::complex<double>>& modes, ChVectorDynamic<double>& masses);
+
+    /// Compute the generalized (modal) masses of the given mode shapes, with the mass matrix of the assembly built as in
+    /// the modal analysis of the assembly (velocity-level coordinates of its active variables, in their order).
+    static void ComputeModalMasses(const ChAssembly& assembly, const ChMatrixDynamic<double>& modes, ChVectorDynamic<double>& masses);
+
+    /// Compute the generalized (modal) masses of the given complex mode shapes, with the mass matrix of the assembly
+    /// built as in the modal analysis of the assembly.
+    static void ComputeModalMasses(const ChAssembly& assembly, const ChMatrixDynamic<std::complex<double>>& modes, ChVectorDynamic<double>& masses);
 
   protected:
     mutable ChTimer m_timer_matrix_assembly;          ///< timer for matrix assembly

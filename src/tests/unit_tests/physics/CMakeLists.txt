@@ -40,6 +40,7 @@ SET(TESTS
     utest_CH_smc_flores_perko
     utest_CH_bushing_plastic
     utest_CH_link_lock_brake
+    utest_CH_modal_mass
 )
 
 if(CH_ENABLE_MODULE_PARDISO_MKL)
