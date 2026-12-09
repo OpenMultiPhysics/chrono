@@ -25,6 +25,8 @@ set(TESTS
     utest_FEA_smc_contact_mesh
     utest_FEA_contact_mesh_vertex
     utest_FEA_shellBST
+    utest_FEA_smc_contact_energy
+    utest_FEA_mesh_mass_properties
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
