@@ -34,6 +34,7 @@ SET(TESTS
     utest_CH_hydraulic_actuator
     utest_CH_feeder
     utest_CH_nsc_restitution
+    utest_CH_smc_restitution
 )
 
 if(CH_ENABLE_MODULE_PARDISO_MKL)
