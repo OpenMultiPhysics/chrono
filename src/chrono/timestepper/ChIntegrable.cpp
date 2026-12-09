@@ -91,16 +91,24 @@ bool ChIntegrableIIorder::StateSolveA(ChStateDelta& Dvdt,        // result: comp
         LoadLumpedMass_Md(Md, err, 1.0);
 
         if (GetNumConstraints()) {
+            LoadConstraintJacobians();                                        // Cq at the current state, used by LoadResidual_CqL
             LoadConstraint_C(L, -lumping->Ck_penalty, -lumping->Ck_penalty);  // L  = -k*C     // to do: modulate  k  as constraint-dependent,
                                                         // k=lumping->Ck_penalty*Ck_i
-            LoadResidual_CqL(R, L, 1.0);                // Fc =  Cq' * (-k*C)    = Cq' * L
-            // to do: add c_penalty for speed proportional damping, as   Fc = - Cq' * (k*C + c*(dC/dt))
+            if (lumping->Cr_penalty) {
+                // speed proportional damping, with dC/dt = Cq*v + Ct for the constraints at position level
+                LoadConstraint_Cqv(L, v, -lumping->Cr_penalty);  // L += -r*Cq*v
+                LoadConstraint_Ct(L, -lumping->Cr_penalty, 0);   // L += -r*Ct
+            }
+            LoadResidual_CqL(R, L, 1.0);  // Fc = Cq' * L = - Cq' * (k*C + r*(dC/dt))
         }
 
         // compute acceleration using lumped diagonal mass. No need to invoke a linear solver.
         Dvdt.array() = R.array() / Md.array();  //  a = Md^-1 * F
 
-        return (err == 0);
+        // An approximate lumping (nonzero err) is not a failure: the error is reported through the lumping parameters
+        lumping->error = err;
+
+        return true;
     }
 }
 
