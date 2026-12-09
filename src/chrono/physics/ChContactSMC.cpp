@@ -16,6 +16,9 @@
 //
 // =============================================================================
 
+#include <algorithm>
+
+#include "chrono/core/ChFrameMoving.h"
 #include "chrono/physics/ChContactSMC.h"
 
 namespace chrono {
@@ -62,6 +65,47 @@ static double ContactDampingRatio(double cr) {
             break;
     }
     return q >= 0 ? std::cos(std::sqrt(q)) : std::cosh(std::sqrt(-q));
+}
+
+// Angular velocity (expressed in global frame) of a contactable object.
+// Contactables that are not moving frames (e.g., FEA contact surfaces and nodes) are treated as non-rotating.
+static ChVector3d ContactableAngVel(ChContactable* obj) {
+    if (auto frame = dynamic_cast<ChFrameMoving<double>*>(obj))
+        return frame->GetAngVelParent();
+    return VNULL;
+}
+
+// Rolling and spinning resistance torque on obj2 (expressed in global frame); obj1 receives the opposite torque.
+// The relative angular velocity w = w2 - w1 is split into a rolling part w_r (in the contact plane) and a spinning part
+// w_s (along the contact normal). Each part is opposed by a torque of magnitude mu_r * |Fn| and mu_s * |Fn|,
+// respectively (constant-torque model, Ai et al., 2011, model A). As in the NSC formulation, the rolling and spinning
+// friction coefficients are lengths (the lever arm of the normal force). The torques are regularized near zero velocity:
+// they decrease linearly with |w_r| and |w_s| below the angular velocity at which a point at distance eff_radius from the
+// axis moves at the slip velocity threshold.
+static ChVector3d RollingSpinningTorque(const ChSystemSMC& sys,
+                                        const ChVector3d& normal_dir,
+                                        const ChContactMaterialCompositeSMC& mat,
+                                        double forceN,
+                                        double eff_radius,
+                                        ChContactable* objA,
+                                        ChContactable* objB) {
+    ChVector3d torque = VNULL;
+    if (mat.muRoll_eff <= 0 && mat.muSpin_eff <= 0)
+        return torque;
+
+    double w_ref = sys.GetSlipVelocityThreshold() / eff_radius;
+
+    ChVector3d w = ContactableAngVel(objB) - ContactableAngVel(objA);
+    double w_s = w.Dot(normal_dir);
+    ChVector3d w_r = w - w_s * normal_dir;
+    double w_r_mag = w_r.Length();
+
+    if (mat.muRoll_eff > 0 && w_r_mag > 0)
+        torque -= (mat.muRoll_eff * std::abs(forceN) / std::max(w_r_mag, w_ref)) * w_r;
+    if (mat.muSpin_eff > 0 && w_s != 0)
+        torque -= (mat.muSpin_eff * std::abs(forceN) * w_s / std::max(std::abs(w_s), w_ref)) * normal_dir;
+
+    return torque;
 }
 
 ChWrenchd ChDefaultContactForceTorqueSMC::CalculateForceTorque(
@@ -196,7 +240,9 @@ ChWrenchd ChDefaultContactForceTorqueSMC::CalculateForceTorque(
                 if (relvel_t_mag >= sys.GetSlipVelocityThreshold())
                     force -= (forceT / relvel_t_mag) * relvel_t;
 
-                return {force, VNULL};  // zero torque anyway
+                ChVector3d torque = RollingSpinningTorque(sys, normal_dir, mat, forceN, eff_radius, objA, objB);
+
+                return {force, torque};
             }
     }
 
@@ -251,7 +297,10 @@ ChWrenchd ChDefaultContactForceTorqueSMC::CalculateForceTorque(
     if (relvel_t_mag >= sys.GetSlipVelocityThreshold())
         force -= (forceT / relvel_t_mag) * relvel_t;
 
-    return {force, VNULL};  // zero torque
+    // Rolling and spinning resistance
+    ChVector3d torque = RollingSpinningTorque(sys, normal_dir, mat, forceN, eff_radius, objA, objB);
+
+    return {force, torque};
 }
 
 // -----------------------------------------------------------------------------
