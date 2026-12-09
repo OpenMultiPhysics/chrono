@@ -21,6 +21,8 @@
 namespace chrono {
 
 /// Class for defining a clutch or a brake (1D model) between two one-degree-of-freedom parts.
+/// The torque limits are enforced only by VI solvers (e.g. PSOR, APGD). With a direct linear solver, a clutch that
+/// can transmit a nonzero torque acts as a rigid lock; a clutch that cannot (zero modulation) is free.
 class ChApi ChShaftsClutch : public ChShaftsCouple {
   public:
     ChShaftsClutch();
@@ -30,8 +32,9 @@ class ChApi ChShaftsClutch : public ChShaftsCouple {
     /// "Virtual" copy constructor (covariant return type).
     virtual ChShaftsClutch* Clone() const override { return new ChShaftsClutch(*this); }
 
-    /// Number of scalar constraints, for statistical reasons
-    virtual unsigned int GetNumConstraintsBilateral() override { return 1; }
+    /// Number of scalar constraints.
+    /// This is 0 when the clutch is disabled or cannot transmit any torque (zero modulation or zero torque limits).
+    virtual unsigned int GetNumConstraintsBilateral() override { return IsEngaged() ? 1 : 0; }
 
     /// Disable this element (disable constraints).
     void SetDisabled(bool val) { active = !val; }
@@ -59,6 +62,8 @@ class ChApi ChShaftsClutch : public ChShaftsCouple {
     /// Set the user modulation of the torque (or brake, if you use it between a fixed shaft and a free shaft).
     /// The modulation must range from 0 (switched off) to 1 (max torque). Default is 1, when clutch is created.
     /// You can update this during integration loop to simulate the pedal pushing by the driver.
+    /// A change between zero and nonzero modulation changes the number of constraints, so it must be made between
+    /// time steps.
     void SetModulation(double mm) { modulation = std::max(std::min(mm, 1.0), 0.0); }
 
     /// Get the the user modulation.
@@ -99,6 +104,11 @@ class ChApi ChShaftsClutch : public ChShaftsCouple {
     double modulation;                       ///< 0...1  (default 1).
     double torque_react;                     ///< reaction torque
     ChConstraintTwoGenericBoxed constraint;  ///< used as an interface to the solver
+
+    /// Check if the clutch can transmit a nonzero torque. Otherwise, its constraint is not included in the system.
+    /// The torque limits are imposed only as bounds on the multiplier, which are enforced by the projection step of VI
+    /// solvers, so a direct solver (or ADMM) would treat the constraint as a rigid lock even with zero bounds.
+    bool IsEngaged() const { return active && modulation > 0 && (minT != 0 || maxT != 0); }
 
     virtual void Update(double time, UpdateFlags update_flags) override;
 
