@@ -42,6 +42,12 @@ class ChApi ChDefaultContactForceTorqueSMC : public ChSystemSMC::ChContactForceT
     /// Default SMC force calculation algorithm.
     /// This implementation depends on various settings specified at the ChSystemSMC level (such as normal force model,
     /// tangential force model, use of material physical properties, etc).
+    /// If the composite material has non-zero rolling or spinning friction coefficients, a torque opposing the relative
+    /// rolling angular velocity (in the contact plane) and spinning angular velocity (about the contact normal) of the
+    /// two objects is also returned, with magnitude mu_r * |Fn| and mu_s * |Fn|, respectively. As in the NSC formulation,
+    /// these coefficients have units of length. The torques decrease linearly to zero below the angular velocity
+    /// v / eff_radius, with v the slip velocity threshold. The angular velocity is taken into account for contactables
+    /// that are moving frames (e.g., bodies); others are treated as non-rotating.
     virtual ChWrenchd CalculateForceTorque(
         const ChSystemSMC& sys,                    ///< containing system
         const ChVector3d& normal_dir,              ///< normal contact direction (expressed in global frame)
