@@ -26,6 +26,8 @@ SET(TESTS
     utest_CH_newton_stiff_radiation
     utest_CH_gyroscopic_torque
     utest_CH_elastic_gear
+    utest_CH_pulley
+    utest_CH_link_lock_gear
 )
 
 if(CH_ENABLE_MODULE_PARDISO_MKL)

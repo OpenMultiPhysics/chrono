@@ -75,7 +75,7 @@ ChVector3d ChLinkLockGear::GetDirShaft1() const {
 }
 
 ChVector3d ChLinkLockGear::GetDirShaft2() const {
-    if (m_body1) {
+    if (m_body2) {
         ChFrame<double> absframe = ((ChFrame<double>*)m_body2)->TransformLocalToParent(local_shaft2);
         return absframe.GetRotMat().GetAxisZ();
     } else
@@ -91,7 +91,7 @@ ChVector3d ChLinkLockGear::GetPosShaft1() const {
 }
 
 ChVector3d ChLinkLockGear::GetPosShaft2() const {
-    if (m_body1) {
+    if (m_body2) {
         ChFrame<double> absframe = ((ChFrame<double>*)m_body2)->TransformLocalToParent(local_shaft2);
         return absframe.GetPos();
     } else
@@ -184,9 +184,11 @@ void ChLinkLockGear::LoadKRMMatrices(double Kfactor, double Rfactor, double Mfac
 
 
 void ChLinkLockGear::Update(double time, UpdateFlags update_flags) {
-    
-    if (has_flag(update_flags, UpdateFlags::VISUAL_ASSETS)) {
-
+    // The wheel rotations, the contact point and the markers are updated once per step, at the update of visual
+    // assets. They are also updated at the first update (the markers are not yet externally moved), which may precede
+    // the first step without an update of visual assets.
+    bool markers_placed = (marker1->GetMotionType() == ChMarker::MotionType::EXTERNAL);
+    if (has_flag(update_flags, UpdateFlags::VISUAL_ASSETS) || !markers_placed) {
         // Move markers 1 and 2 to align them as gear teeth
         ChVector3d mmark1;
         ChVector3d mmark2;
@@ -399,6 +401,9 @@ void ChLinkLockGear::LoadInternalState(ChCheckpointReader& reader) {
     local_shaft1 = ChFrame<>(shaft_pos, shaft_rot);
     marker1->ImposeRelativeTransform(ChFramed(pos1, rot1));
     marker2->ImposeRelativeTransform(ChFramed(pos2, rot2));
+    // The restored markers are placed: keep them until the next update of visual assets, as in the original run
+    marker1->SetMotionType(ChMarker::MotionType::EXTERNAL);
+    marker2->SetMotionType(ChMarker::MotionType::EXTERNAL);
 }
 
 void ChLinkLockGear::ArchiveOut(ChArchiveOut& archive_out) {
