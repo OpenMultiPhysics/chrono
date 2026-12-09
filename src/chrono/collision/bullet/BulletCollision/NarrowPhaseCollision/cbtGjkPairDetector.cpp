@@ -726,6 +726,7 @@ void cbtGjkPairDetector::getClosestPointsNonVirtual(const ClosestPointInput &inp
 	int status = -2;
 	cbtVector3 orgNormalInB(0, 0, 0);
 	cbtScalar margin = marginA + marginB;
+	bool normalIsSeparatingAxis = false;  // ***CHRONO*** normal is the GJK axis of cores that do not intersect
 
 	//we add a separate implementation to check if the convex shapes intersect
 	//See also "Real-time Collision Detection with Implicit Objects" by Leif Olvang
@@ -993,6 +994,7 @@ void cbtGjkPairDetector::getClosestPointsNonVirtual(const ClosestPointInput &inp
 					distance = ((cbtScalar(1.) / rlen) - margin);
 					isValid = true;
 					orgNormalInB = normalInB;
+					normalIsSeparatingAxis = (status != 0);
 
 					m_lastUsedMethod = 1;
 				}
@@ -1051,6 +1053,7 @@ void cbtGjkPairDetector::getClosestPointsNonVirtual(const ClosestPointInput &inp
 								pointOnB = tmpPointOnB;
 								normalInB = tmpNormalInB;
 								isValid = true;
+								normalIsSeparatingAxis = false;
 							}
 							else
 							{
@@ -1086,6 +1089,7 @@ void cbtGjkPairDetector::getClosestPointsNonVirtual(const ClosestPointInput &inp
 								normalInB.normalize();
 
 								isValid = true;
+								normalIsSeparatingAxis = false;
 								m_lastUsedMethod = 6;
 							}
 							else
@@ -1155,7 +1159,13 @@ void cbtGjkPairDetector::getClosestPointsNonVirtual(const ClosestPointInput &inp
 				d0 = normalInB.dot(w) - margin;
 			}
 
-			if (d1 > d0)
+			/* ***CHRONO*** */
+			// The separating axis that GJK finds for cores that do not intersect is a point of their Minkowski
+			// difference, so it has a positive component along the exact axis and cannot point the wrong way. It is not
+			// subject to this test, which compares the extents of the shapes along the normal and its opposite: on a
+			// long shape a small tilt of the normal brings in the support points at the far ends and changes both
+			// extents by about tilt * length / 2, enough to reverse correct normals.
+			if (d1 > d0 && !normalIsSeparatingAxis)
 			{
 				m_lastUsedMethod = 10;
 				normalInB *= -1;

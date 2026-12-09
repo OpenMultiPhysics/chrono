@@ -314,97 +314,73 @@ bool cbtVoronoiSimplexSolver::closestPtPointTriangle(const cbtVector3& p, const 
 {
 	result.m_usedVertices.reset();
 
-	// Check if P in vertex region outside A
+	/* ***CHRONO*** */
+	// Barycentric coordinates from signed areas (the triangle case of the signed volumes method of Montanari, Petrinic
+	// and Barbieri, "Improving the GJK algorithm for faster and more reliable distance queries between convex objects",
+	// ACM Trans. Graph. 36(3), 2017): the areas of the sub-triangles pbc, pca and pab, measured along the normal n of
+	// the triangle, are triple products, and p projects into the triangle when all three are non-negative. The
+	// Voronoi-region tests used before computed them as differences of products of dot products (Gram determinants),
+	// whose rounding error relative to the result grows with the square of the aspect ratio of the triangle. GJK builds
+	// long, thin triangles from the support points at the two ends of a long shape; the closest point then carried
+	// errors that tilted the separating axis of curved shapes on a 10 m cylinder by up to 1e-2 rad (double precision).
 	cbtVector3 ab = b - a;
 	cbtVector3 ac = c - a;
-	cbtVector3 ap = p - a;
-	cbtScalar d1 = ab.dot(ap);
-	cbtScalar d2 = ac.dot(ap);
-	if (d1 <= cbtScalar(0.0) && d2 <= cbtScalar(0.0))
-	{
-		result.m_closestPointOnSimplex = a;
-		result.m_usedVertices.usedVertexA = true;
-		result.setBarycentricCoordinates(1, 0, 0);
-		return true;  // a; // barycentric coordinates (1,0,0)
-	}
+	cbtVector3 n = ab.cross(ac);
+	cbtScalar nn = n.length2();
 
-	// Check if P in vertex region outside B
-	cbtVector3 bp = p - b;
-	cbtScalar d3 = ab.dot(bp);
-	cbtScalar d4 = ac.dot(bp);
-	if (d3 >= cbtScalar(0.0) && d4 <= d3)
+	// signed areas (times 2 |n|) of the sub-triangles opposite a, b and c
+	cbtVector3 pa = a - p;
+	cbtVector3 pb = b - p;
+	cbtVector3 pc = c - p;
+	cbtScalar sa = n.dot(pb.cross(pc));
+	cbtScalar sb = n.dot(pc.cross(pa));
+	cbtScalar sc = n.dot(pa.cross(pb));
+	if (nn > cbtScalar(0.) && sa >= cbtScalar(0.) && sb >= cbtScalar(0.) && sc >= cbtScalar(0.))
 	{
-		result.m_closestPointOnSimplex = b;
-		result.m_usedVertices.usedVertexB = true;
-		result.setBarycentricCoordinates(0, 1, 0);
-
-		return true;  // b; // barycentric coordinates (0,1,0)
-	}
-	// Check if P in edge region of AB, if so return projection of P onto AB
-	cbtScalar vc = d1 * d4 - d3 * d2;
-	if (vc <= cbtScalar(0.0) && d1 >= cbtScalar(0.0) && d3 <= cbtScalar(0.0))
-	{
-		cbtScalar v = d1 / (d1 - d3);
-		result.m_closestPointOnSimplex = a + v * ab;
+		cbtScalar denom = cbtScalar(1.0) / (sa + sb + sc);
+		cbtScalar v = sb * denom;
+		cbtScalar w = sc * denom;
+		result.m_closestPointOnSimplex = a + ab * v + ac * w;
 		result.m_usedVertices.usedVertexA = true;
 		result.m_usedVertices.usedVertexB = true;
-		result.setBarycentricCoordinates(1 - v, v, 0);
-		return true;
-		//return a + v * ab; // barycentric coordinates (1-v,v,0)
-	}
-
-	// Check if P in vertex region outside C
-	cbtVector3 cp = p - c;
-	cbtScalar d5 = ab.dot(cp);
-	cbtScalar d6 = ac.dot(cp);
-	if (d6 >= cbtScalar(0.0) && d5 <= d6)
-	{
-		result.m_closestPointOnSimplex = c;
 		result.m_usedVertices.usedVertexC = true;
-		result.setBarycentricCoordinates(0, 0, 1);
-		return true;  //c; // barycentric coordinates (0,0,1)
-	}
-
-	// Check if P in edge region of AC, if so return projection of P onto AC
-	cbtScalar vb = d5 * d2 - d1 * d6;
-	if (vb <= cbtScalar(0.0) && d2 >= cbtScalar(0.0) && d6 <= cbtScalar(0.0))
-	{
-		cbtScalar w = d2 / (d2 - d6);
-		result.m_closestPointOnSimplex = a + w * ac;
-		result.m_usedVertices.usedVertexA = true;
-		result.m_usedVertices.usedVertexC = true;
-		result.setBarycentricCoordinates(1 - w, 0, w);
+		result.setBarycentricCoordinates(1 - v - w, v, w);
 		return true;
-		//return a + w * ac; // barycentric coordinates (1-w,0,w)
 	}
 
-	// Check if P in edge region of BC, if so return projection of P onto BC
-	cbtScalar va = d3 * d6 - d5 * d4;
-	if (va <= cbtScalar(0.0) && (d4 - d3) >= cbtScalar(0.0) && (d5 - d6) >= cbtScalar(0.0))
+	// The closest point lies on an edge whose outer side contains the projected point (any edge of a degenerate
+	// triangle): take the closest point over these edges.
+	const cbtVector3* verts[3] = {&a, &b, &c};
+	const cbtScalar areas[3] = {sa, sb, sc};
+	cbtScalar bestSqDist = BT_LARGE_FLOAT;
+	for (int j = 0; j < 3; j++)
 	{
-		cbtScalar w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-
-		result.m_closestPointOnSimplex = b + w * (c - b);
-		result.m_usedVertices.usedVertexB = true;
-		result.m_usedVertices.usedVertexC = true;
-		result.setBarycentricCoordinates(0, 1 - w, w);
-		return true;
-		// return b + w * (c - b); // barycentric coordinates (0,1-w,w)
+		if (nn > cbtScalar(0.) && areas[j] > cbtScalar(0.))
+			continue;
+		// edge opposite vertex j
+		int i0 = (j + 1) % 3;
+		int i1 = (j + 2) % 3;
+		cbtVector3 e = *verts[i1] - *verts[i0];
+		cbtScalar ee = e.length2();
+		cbtScalar t = ee > cbtScalar(0.) ? (p - *verts[i0]).dot(e) / ee : cbtScalar(0.);
+		t = cbtMin(cbtMax(t, cbtScalar(0.)), cbtScalar(1.));
+		cbtVector3 closest = *verts[i0] + e * t;
+		cbtScalar sqDist = (closest - p).length2();
+		if (sqDist < bestSqDist)
+		{
+			bestSqDist = sqDist;
+			cbtScalar bc[3] = {cbtScalar(0.), cbtScalar(0.), cbtScalar(0.)};
+			bc[i0] = 1 - t;
+			bc[i1] = t;
+			result.m_closestPointOnSimplex = closest;
+			result.m_usedVertices.reset();
+			result.m_usedVertices.usedVertexA = bc[0] > cbtScalar(0.);
+			result.m_usedVertices.usedVertexB = bc[1] > cbtScalar(0.);
+			result.m_usedVertices.usedVertexC = bc[2] > cbtScalar(0.);
+			result.setBarycentricCoordinates(bc[0], bc[1], bc[2]);
+		}
 	}
-
-	// P inside face region. Compute Q through its barycentric coordinates (u,v,w)
-	cbtScalar denom = cbtScalar(1.0) / (va + vb + vc);
-	cbtScalar v = vb * denom;
-	cbtScalar w = vc * denom;
-
-	result.m_closestPointOnSimplex = a + ab * v + ac * w;
-	result.m_usedVertices.usedVertexA = true;
-	result.m_usedVertices.usedVertexB = true;
-	result.m_usedVertices.usedVertexC = true;
-	result.setBarycentricCoordinates(1 - v - w, v, w);
-
 	return true;
-	//	return a + ab * v + ac * w; // = u*a + v*b + w*c, u = va * denom = cbtScalar(1.0) - v - w
 }
 
 /// Test if point p and d lie on opposite sides of plane through abc
@@ -416,22 +392,34 @@ int cbtVoronoiSimplexSolver::pointOutsideOfPlane(const cbtVector3& p, const cbtV
 	cbtScalar signd = (d - a).dot(normal);  // [AD AB AC]
 
 #ifdef CATCH_DEGENERATE_TETRAHEDRON
+	/* ***CHRONO*** */
+	// The tetrahedron is degenerate when its volume (|signd| / 6) is at the level of the rounding errors, i.e. relative
+	// to |AD| * |normal|, which bounds |signd| from above. An absolute threshold declares the tetrahedra of small shapes
+	// (a few centimeters), and the long thin tetrahedra of large flat-sided shapes, degenerate, which stops GJK with a
+	// separating axis that has not converged. The absolute threshold is kept as an upper bound.
 #ifdef BT_USE_DOUBLE_PRECISION
-	if (signd * signd < (cbtScalar(1e-8) * cbtScalar(1e-8)))
-	{
-		return -1;
-	}
+	const cbtScalar degenerateTol = cbtScalar(1e-8);
 #else
-	if (signd * signd < (cbtScalar(1e-4) * cbtScalar(1e-4)))
+	const cbtScalar degenerateTol = cbtScalar(1e-4);
+#endif
+	cbtScalar relativeTol = SIMD_EPSILON * (d - a).length() * normal.length();
+	if (signd * signd < cbtMin(degenerateTol * degenerateTol, relativeTol * relativeTol))
 	{
 		//		printf("affine dependent/degenerate\n");//
 		return -1;
 	}
-#endif
 
 #endif
 	// Points on opposite sides if expression signs are opposite
 	return signp * signd < cbtScalar(0.);
+}
+
+/* ***CHRONO*** */
+/// Test if point p is not farther from the plane through abc than d
+static bool pointWithinHeight(const cbtVector3& p, const cbtVector3& a, const cbtVector3& b, const cbtVector3& c, const cbtVector3& d)
+{
+	cbtVector3 normal = (b - a).cross(c - a);
+	return cbtFabs((p - a).dot(normal)) <= cbtFabs((d - a).dot(normal));
 }
 
 bool cbtVoronoiSimplexSolver::closestPtPointTetrahedron(const cbtVector3& p, const cbtVector3& a, const cbtVector3& b, const cbtVector3& c, const cbtVector3& d, cbtSubSimplexClosestResult& finalResult)
@@ -459,6 +447,16 @@ bool cbtVoronoiSimplexSolver::closestPtPointTetrahedron(const cbtVector3& p, con
 
 	if (!pointOutsideABC && !pointOutsideACD && !pointOutsideADB && !pointOutsideBDC)
 	{
+		/* ***CHRONO*** */
+		// Inside the tetrahedron, the point is not farther from the plane of any face than the opposite vertex (its
+		// barycentric coordinates are at most 1). On nearly flat tetrahedra the sign tests above can fail, mostly in
+		// single precision, and report a point far from the tetrahedron as inside, which GJK takes for an intersection
+		// of the shapes. Such a tetrahedron is reported as degenerate instead.
+		if (!pointWithinHeight(p, a, b, c, d) || !pointWithinHeight(p, a, c, d, b) ||
+			!pointWithinHeight(p, a, d, b, c) || !pointWithinHeight(p, b, d, c, a))
+		{
+			finalResult.m_degenerate = true;
+		}
 		return false;
 	}
 
