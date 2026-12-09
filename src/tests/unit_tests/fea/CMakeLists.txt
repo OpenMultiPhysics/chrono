@@ -4,6 +4,7 @@ set(TESTS
     utest_FEA_ANCFbeam_Twist
     utest_FEA_IGABeam
     utest_FEA_beam_iga_jacobian
+    utest_FEA_beam_iga_frame
     utest_FEA_ANCFShell_Iso
     utest_FEA_ANCFShell_Ort
     utest_FEA_ANCFShell_OrtGrav
