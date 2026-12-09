@@ -186,7 +186,18 @@ void ChElementShellANCF_3423::ComputeKRMmatricesGlobal(ChMatrixRef H, double Kfa
     assert((H.rows() == GetNumCoordsPosLevel()) && (H.cols() == GetNumCoordsPosLevel()));
 
     // Calculate the linear combination Kfactor*[K] + Rfactor*[R]
-    ComputeInternalJacobians(Kfactor, Rfactor);
+    if (Kfactor == 0 && Rfactor == 0) {
+        // Mass matrix only: the Jacobians of the internal forces are not needed
+        m_JacobianMatrix.setZero();
+    } else {
+        // The Jacobians use the nodal coordinates, ANS strains and EAS Jacobians cached by ComputeInternalForces.
+        // If the internal forces were not evaluated yet (the EAS Jacobians are still zero), evaluate them first.
+        if (m_numLayers > 0 && m_KalphaEAS[0].isZero()) {
+            ChVectorDynamic<> Fi(24);
+            ComputeInternalForces(Fi);
+        }
+        ComputeInternalJacobians(Kfactor, Rfactor);
+    }
 
     // Load Jac + Mfactor*[M] into H
     for (int i = 0; i < 24; i++)
@@ -331,14 +342,15 @@ void ChElementShellANCF_3423::ComputeGravityForces(ChVectorDynamic<>& Fg, const 
 // The class ShellANCF_Force provides the integrand for the calculation of the internal forces
 // for one layer of an ANCF shell element.
 // The first 24 entries in the integrand represent the internal force.
-// The next 5 entries represent the residual of the EAS nonlinear system.
-// The last 25 entries represent the 5x5 Jacobian of the EAS nonlinear system.
+// The next 5 entries represent the residual of the EAS system.
+// The next 25 entries represent the 5x5 Jacobian of the EAS system.
+// The last 120 entries represent the 24x5 derivative of the internal force with respect to the EAS parameters.
 // Capabilities of this class include: application of enhanced assumed strain (EAS) and
 // assumed natural strain (ANS) formulations to avoid thickness and (transverse and in-plane)
 // shear locking. This implementation also features a composite material implementation
 // that allows for selecting a number of layers over the element thickness; each of which
 // has an independent, user-selected fiber angle (direction for orthotropic constitutive behavior)
-class ShellANCF_Force : public ChIntegrand3D<ChVectorN<double, 54>> {
+class ShellANCF_Force : public ChIntegrand3D<ChVectorN<double, 174>> {
   public:
     ShellANCF_Force(ChElementShellANCF_3423* element,  // Containing element
                     size_t kl,                         // Current layer index
@@ -353,10 +365,10 @@ class ShellANCF_Force : public ChIntegrand3D<ChVectorN<double, 54>> {
     ChVectorN<double, 5>* m_alpha_eas;
 
     /// Evaluate (strainD'*strain)  at point x, include ANS and EAS.
-    virtual void Evaluate(ChVectorN<double, 54>& result, const double x, const double y, const double z) override;
+    virtual void Evaluate(ChVectorN<double, 174>& result, const double x, const double y, const double z) override;
 };
 
-void ShellANCF_Force::Evaluate(ChVectorN<double, 54>& result, const double x, const double y, const double z) {
+void ShellANCF_Force::Evaluate(ChVectorN<double, 174>& result, const double x, const double y, const double z) {
     // Element shape function
     ChElementShellANCF_3423::ShapeVector N;
     m_element->ShapeFunctions(N, x, y, z);
@@ -558,9 +570,8 @@ void ShellANCF_Force::Evaluate(ChVectorN<double, 54>& result, const double x, co
                          strainD_til(3, ii) * 2.0 * beta(6) * beta(7) +
                          strainD_til(4, ii) * (beta(1) * beta(6) + beta(0) * beta(7)) +
                          strainD_til(5, ii) * (beta(4) * beta(6) + beta(3) * beta(7));
-        strainD(3, ii) = strainD_til(0, ii) * beta(2) * beta(2) + strainD_til(1, ii) * beta(5) * beta(5) +
-                         strainD_til(2, ii) * beta(2) * beta(5) + strainD_til(3, ii) * beta(8) * beta(8) +
-                         strainD_til(4, ii) * beta(2) * beta(8) + strainD_til(5) * beta(5) * beta(8);
+        strainD(3, ii) = strainD_til(0, ii) * beta(2) * beta(2) + strainD_til(1, ii) * beta(5) * beta(5) + strainD_til(2, ii) * beta(2) * beta(5) +
+                         strainD_til(3, ii) * beta(8) * beta(8) + strainD_til(4, ii) * beta(2) * beta(8) + strainD_til(5, ii) * beta(5) * beta(8);
         strainD(4, ii) = strainD_til(0, ii) * 2.0 * beta(0) * beta(2) + strainD_til(1, ii) * 2.0 * beta(3) * beta(5) +
                          strainD_til(2, ii) * (beta(2) * beta(3) + beta(0) * beta(5)) +
                          strainD_til(3, ii) * 2.0 * beta(6) * beta(8) +
@@ -606,6 +617,8 @@ void ShellANCF_Force::Evaluate(ChVectorN<double, 54>& result, const double x, co
     result.segment(0, 24) = Fint;
     result.segment(24, 5) = HE;
     result.segment(29, 5 * 5) = Eigen::Map<ChVectorN<double, 5 * 5>>(KALPHA.data(), 5 * 5);
+    ChMatrixNM<double, 24, 5> FALPHA = (temp56 * strainD).transpose() * (detJ0 * m_element->m_GaussScaling);
+    result.segment(54, 24 * 5) = Eigen::Map<ChVectorN<double, 24 * 5>>(FALPHA.data(), 24 * 5);
 }
 
 void ChElementShellANCF_3423::ComputeInternalForces(ChVectorDynamic<>& Fi) {
@@ -626,36 +639,29 @@ void ChElementShellANCF_3423::ComputeInternalForces(ChVectorDynamic<>& Fi) {
         // Initial guess for EAS parameters
         ChVectorN<double, 5> alphaEAS = m_alphaEAS[kl];
 
-        // Newton loop for EAS
-        for (int count = 0; count < m_maxIterationsEAS; count++) {
-            ShellANCF_Force formula(this, kl, &alphaEAS);
-            ChVectorN<double, 54> result;
-            result.setZero();
-            ChQuadrature::Integrate3D<ChVectorN<double, 54>>(result,                          // result of integration
-                                                             formula,                         // integrand formula
-                                                             -1, 1,                           // x limits
-                                                             -1, 1,                           // y limits
-                                                             m_GaussZ[kl], m_GaussZ[kl + 1],  // z limits
-                                                             2                                // order of integration
-            );
+        ShellANCF_Force formula(this, kl, &alphaEAS);
+        ChVectorN<double, 174> result;
+        result.setZero();
+        ChQuadrature::Integrate3D<ChVectorN<double, 174>>(result,                          // result of integration
+                                                          formula,                         // integrand formula
+                                                          -1, 1,                           // x limits
+                                                          -1, 1,                           // y limits
+                                                          m_GaussZ[kl], m_GaussZ[kl + 1],  // z limits
+                                                          2                                // order of integration
+        );
 
-            // Extract vectors and matrices from result of integration
-            Finternal = result.segment(0, 24);
-            HE = result.segment(24, 5);
-            KALPHA = Eigen::Map<ChMatrixNM<double, 5, 5>>(result.segment(29, 5 * 5).data(), 5, 5);
+        // Extract vectors and matrices from result of integration
+        Finternal = result.segment(0, 24);
+        HE = result.segment(24, 5);
+        KALPHA = Eigen::Map<ChMatrixNM<double, 5, 5>>(result.segment(29, 5 * 5).data(), 5, 5);
+        ChMatrixNM<double, 24, 5> FALPHA = Eigen::Map<ChMatrixNM<double, 24, 5>>(result.segment(54, 24 * 5).data(), 24, 5);
 
-            // Check convergence (residual check)
-            double norm_HE = HE.norm();
-            if (norm_HE < m_toleranceEAS)
-                break;
-
-            // Calculate increment and update EAS parameters
-            ChVectorN<double, 5> sol = KALPHA.colPivHouseholderQr().solve(HE);
-            alphaEAS -= sol;
-
-            if (count >= 2)
-                std::cerr << "  count " << count << "  NormHE " << norm_HE << std::endl;
-        }
+        // The EAS residual and the internal force are linear in the EAS parameters, so one update makes the residual
+        // vanish exactly (an iteration with an absolute tolerance on the residual left an error in the internal force
+        // that limited the convergence of the Newton iteration of the integrators).
+        ChVectorN<double, 5> sol = KALPHA.colPivHouseholderQr().solve(HE);
+        alphaEAS -= sol;
+        Finternal -= FALPHA * sol;
 
         // Accumulate internal force
         Fi -= Finternal;
@@ -677,8 +683,10 @@ void ChElementShellANCF_3423::ComputeInternalForces(ChVectorDynamic<>& Fi) {
 // The first 576 entries in the integrated vector represent the 24x24 Jacobian
 //      Kfactor * [K] + Rfactor * [R]
 // where K does not include the EAS contribution.
-// The last 120 entries represent the 5x24 cross-dependency matrix.
-class ShellANCF_Jacobian : public ChIntegrand3D<ChVectorN<double, 696>> {
+// The next 120 entries represent the 5x24 cross-dependency matrix of the EAS residual with respect to the nodal
+// coordinates, and the last 120 entries the one with respect to the nodal velocities (divided by the damping
+// coefficient).
+class ShellANCF_Jacobian : public ChIntegrand3D<ChVectorN<double, 816>> {
   public:
     ShellANCF_Jacobian(ChElementShellANCF_3423* element,  // Containing element
                        double Kfactor,                    // Scaling coefficient for stiffness component
@@ -694,10 +702,10 @@ class ShellANCF_Jacobian : public ChIntegrand3D<ChVectorN<double, 696>> {
     size_t m_kl;
 
     // Evaluate integrand at the specified point.
-    virtual void Evaluate(ChVectorN<double, 696>& result, const double x, const double y, const double z) override;
+    virtual void Evaluate(ChVectorN<double, 816>& result, const double x, const double y, const double z) override;
 };
 
-void ShellANCF_Jacobian::Evaluate(ChVectorN<double, 696>& result, const double x, const double y, const double z) {
+void ShellANCF_Jacobian::Evaluate(ChVectorN<double, 816>& result, const double x, const double y, const double z) {
     // Element shape function
     ChElementShellANCF_3423::ShapeVector N;
     m_element->ShapeFunctions(N, x, y, z);
@@ -886,52 +894,66 @@ void ShellANCF_Jacobian::Evaluate(ChVectorN<double, 696>& result, const double x
     }
     strainD_til.row(5) = tempB;  // strainD for yz
 
-    //// For orthotropic material
-    ChMatrixNM<double, 6, 24> strainD;  // Derivative of the strains w.r.t. the coordinates. Includes orthotropy
-    for (int ii = 0; ii < 24; ii++) {
-        strainD(0, ii) = strainD_til(0, ii) * beta(0) * beta(0) + strainD_til(1, ii) * beta(3) * beta(3) +
-                         strainD_til(2, ii) * beta(0) * beta(3) + strainD_til(3, ii) * beta(6) * beta(6) +
-                         strainD_til(4, ii) * beta(0) * beta(6) + strainD_til(5, ii) * beta(3) * beta(6);
-        strainD(1, ii) = strainD_til(0, ii) * beta(1) * beta(1) + strainD_til(1, ii) * beta(4) * beta(4) +
-                         strainD_til(2, ii) * beta(1) * beta(4) + strainD_til(3, ii) * beta(7) * beta(7) +
-                         strainD_til(4, ii) * beta(1) * beta(7) + strainD_til(5, ii) * beta(4) * beta(7);
-        strainD(2, ii) = strainD_til(0, ii) * 2.0 * beta(0) * beta(1) + strainD_til(1, ii) * 2.0 * beta(3) * beta(4) +
-                         strainD_til(2, ii) * (beta(1) * beta(3) + beta(0) * beta(4)) +
-                         strainD_til(3, ii) * 2.0 * beta(6) * beta(7) +
-                         strainD_til(4, ii) * (beta(1) * beta(6) + beta(0) * beta(7)) +
-                         strainD_til(5, ii) * (beta(4) * beta(6) + beta(3) * beta(7));
-        strainD(3, ii) = strainD_til(0, ii) * beta(2) * beta(2) + strainD_til(1, ii) * beta(5) * beta(5) +
-                         strainD_til(2, ii) * beta(2) * beta(5) + strainD_til(3, ii) * beta(8) * beta(8) +
-                         strainD_til(4, ii) * beta(2) * beta(8) + strainD_til(5) * beta(5) * beta(8);
-        strainD(4, ii) = strainD_til(0, ii) * 2.0 * beta(0) * beta(2) + strainD_til(1, ii) * 2.0 * beta(3) * beta(5) +
-                         strainD_til(2, ii) * (beta(2) * beta(3) + beta(0) * beta(5)) +
-                         strainD_til(3, ii) * 2.0 * beta(6) * beta(8) +
-                         strainD_til(4, ii) * (beta(2) * beta(6) + beta(0) * beta(8)) +
-                         strainD_til(5, ii) * (beta(5) * beta(6) + beta(3) * beta(8));
-        strainD(5, ii) = strainD_til(0, ii) * 2.0 * beta(1) * beta(2) + strainD_til(1, ii) * 2.0 * beta(4) * beta(5) +
-                         strainD_til(2, ii) * (beta(2) * beta(4) + beta(1) * beta(5)) +
-                         strainD_til(3, ii) * 2.0 * beta(7) * beta(8) +
-                         strainD_til(4, ii) * (beta(2) * beta(7) + beta(1) * beta(8)) +
-                         strainD_til(5, ii) * (beta(5) * beta(7) + beta(4) * beta(8));
+    // For orthotropic material: strain = T * strain_til
+    ChMatrixNM<double, 6, 6> T;
+    T << beta(0) * beta(0), beta(3) * beta(3), beta(0) * beta(3), beta(6) * beta(6), beta(0) * beta(6),
+        beta(3) * beta(6),  //
+        beta(1) * beta(1), beta(4) * beta(4), beta(1) * beta(4), beta(7) * beta(7), beta(1) * beta(7),
+        beta(4) * beta(7),  //
+        2.0 * beta(0) * beta(1), 2.0 * beta(3) * beta(4), beta(1) * beta(3) + beta(0) * beta(4), 2.0 * beta(6) * beta(7), beta(1) * beta(6) + beta(0) * beta(7),
+        beta(4) * beta(6) + beta(3) * beta(7),  //
+        beta(2) * beta(2), beta(5) * beta(5), beta(2) * beta(5), beta(8) * beta(8), beta(2) * beta(8),
+        beta(5) * beta(8),  //
+        2.0 * beta(0) * beta(2), 2.0 * beta(3) * beta(5), beta(2) * beta(3) + beta(0) * beta(5), 2.0 * beta(6) * beta(8), beta(2) * beta(6) + beta(0) * beta(8),
+        beta(5) * beta(6) + beta(3) * beta(8),  //
+        2.0 * beta(1) * beta(2), 2.0 * beta(4) * beta(5), beta(2) * beta(4) + beta(1) * beta(5), 2.0 * beta(7) * beta(8), beta(2) * beta(7) + beta(1) * beta(8),
+        beta(5) * beta(7) + beta(4) * beta(8);
+
+    // Derivative of the strains w.r.t. the coordinates. Includes orthotropy
+    ChMatrixNM<double, 6, 24> strainD = T * strainD_til;
+
+    // Each component of strain_til is a quadratic form of the nodal coordinates,
+    //    strain_til(m) = 1/2 * sum_ij h[m](i,j) * (d_i . d_j) + const,
+    // with 8x8 matrices h[m] of shape function derivatives, at this point for the in-plane components and at the ANS
+    // sampling points for the transverse components (see CalcStrainANSbilinearShell). Row m of strainD_til is h[m]*d.
+    static const double knots[8][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}, {-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+    ChMatrixNM<double, 8, 8> h[6];
+    h[0] = Nx.transpose() * Nx;
+    h[1] = Ny.transpose() * Ny;
+    h[2] = Nx.transpose() * Ny + Ny.transpose() * Nx;
+    h[3].setZero();
+    h[4].setZero();
+    h[5].setZero();
+    ChElementShellANCF_3423::ShapeVector Nx_k;
+    ChElementShellANCF_3423::ShapeVector Ny_k;
+    ChElementShellANCF_3423::ShapeVector Nz_k;
+    for (int k = 0; k < 4; k++) {
+        m_element->ShapeFunctionsDerivativeZ(Nz_k, knots[k][0], knots[k][1], 0);
+        h[3] += N(2 * k) * (Nz_k.transpose() * Nz_k);
+    }
+    for (int k = 0; k < 2; k++) {
+        m_element->ShapeFunctionsDerivativeX(Nx_k, knots[6 + k][0], knots[6 + k][1], 0);
+        m_element->ShapeFunctionsDerivativeZ(Nz_k, knots[6 + k][0], knots[6 + k][1], 0);
+        h[4] += S_ANS(0, k + 2) * (Nx_k.transpose() * Nz_k + Nz_k.transpose() * Nx_k);
+        m_element->ShapeFunctionsDerivativeY(Ny_k, knots[4 + k][0], knots[4 + k][1], 0);
+        m_element->ShapeFunctionsDerivativeZ(Nz_k, knots[4 + k][0], knots[4 + k][1], 0);
+        h[5] += S_ANS(0, k) * (Ny_k.transpose() * Nz_k + Nz_k.transpose() * Ny_k);
     }
 
-    /// Gd : Jacobian (w.r.t. coordinates) of the initial position vector gradient matrix
-    ChMatrixNM<double, 9, 24> Gd;
-    Gd.setZero();
-
-    for (int ii = 0; ii < 8; ii++) {
-        Gd(0, 3 * ii) = j0(0, 0) * Nx(0, ii) + j0(1, 0) * Ny(0, ii) + j0(2, 0) * Nz(0, ii);
-        Gd(1, 3 * ii + 1) = j0(0, 0) * Nx(0, ii) + j0(1, 0) * Ny(0, ii) + j0(2, 0) * Nz(0, ii);
-        Gd(2, 3 * ii + 2) = j0(0, 0) * Nx(0, ii) + j0(1, 0) * Ny(0, ii) + j0(2, 0) * Nz(0, ii);
-
-        Gd(3, 3 * ii) = j0(0, 1) * Nx(0, ii) + j0(1, 1) * Ny(0, ii) + j0(2, 1) * Nz(0, ii);
-        Gd(4, 3 * ii + 1) = j0(0, 1) * Nx(0, ii) + j0(1, 1) * Ny(0, ii) + j0(2, 1) * Nz(0, ii);
-        Gd(5, 3 * ii + 2) = j0(0, 1) * Nx(0, ii) + j0(1, 1) * Ny(0, ii) + j0(2, 1) * Nz(0, ii);
-
-        Gd(6, 3 * ii) = j0(0, 2) * Nx(0, ii) + j0(1, 2) * Ny(0, ii) + j0(2, 2) * Nz(0, ii);
-        Gd(7, 3 * ii + 1) = j0(0, 2) * Nx(0, ii) + j0(1, 2) * Ny(0, ii) + j0(2, 2) * Nz(0, ii);
-        Gd(8, 3 * ii + 2) = j0(0, 2) * Nx(0, ii) + j0(1, 2) * Ny(0, ii) + j0(2, 2) * Nz(0, ii);
+    // Derivative of the strain rate strainD * d_dt w.r.t. the coordinates (strainD evaluated with the nodal
+    // velocities), needed for the stiffness component of the structural damping force
+    ChMatrixNM<double, 8, 3> d_dt;
+    for (int i = 0; i < 8; i++)
+        for (int j = 0; j < 3; j++)
+            d_dt(i, j) = m_element->m_d_dt(i * 3 + j);
+    ChMatrixNM<double, 6, 24> strainD_dt_til;
+    for (int m = 0; m < 6; m++) {
+        ChMatrixNM<double, 8, 3> hd = h[m] * d_dt;
+        for (int i = 0; i < 8; i++)
+            for (int j = 0; j < 3; j++)
+                strainD_dt_til(m, i * 3 + j) = hd(i, j);
     }
+    ChMatrixNM<double, 6, 24> strainD_dt = T * strainD_dt_til;
 
     // Enhanced Assumed Strain 2nd
     strain += strain_EAS;
@@ -958,58 +980,33 @@ void ShellANCF_Jacobian::Evaluate(ChVectorN<double, 696>& result, const double x
     // Stress tensor calculation
     ChVectorN<double, 6> stress = E_eps * strain;
 
-    // Declaration and computation of Sigm, to be removed
-    ChMatrixNM<double, 9, 9> Sigm;  ///< Rearrangement of stress vector (not always needed)
-    Sigm.setZero();
+    // Geometric stiffness: stress times the second derivatives of the strains, sum_k stress(k) * d2(strain(k))/dq2
+    ChVectorN<double, 6> stress_til = T.transpose() * stress;
+    ChMatrixNM<double, 8, 8> hs = stress_til(0) * h[0];
+    for (int m = 1; m < 6; m++)
+        hs += stress_til(m) * h[m];
+    ChMatrixNM<double, 24, 24> Kgeo;
+    Kgeo.setZero();
+    for (int i = 0; i < 8; i++)
+        for (int j = 0; j < 8; j++)
+            for (int a = 0; a < 3; a++)
+                Kgeo(i * 3 + a, j * 3 + a) = hs(i, j);
 
-    Sigm(0, 0) = stress(0);  // XX
-    Sigm(1, 1) = stress(0);
-    Sigm(2, 2) = stress(0);
-
-    Sigm(0, 3) = stress(2);  // XY
-    Sigm(1, 4) = stress(2);
-    Sigm(2, 5) = stress(2);
-
-    Sigm(0, 6) = stress(4);  // XZ
-    Sigm(1, 7) = stress(4);
-    Sigm(2, 8) = stress(4);
-
-    Sigm(3, 0) = stress(2);  // XY
-    Sigm(4, 1) = stress(2);
-    Sigm(5, 2) = stress(2);
-
-    Sigm(3, 3) = stress(1);  // YY
-    Sigm(4, 4) = stress(1);
-    Sigm(5, 5) = stress(1);
-
-    Sigm(3, 6) = stress(5);  // YZ
-    Sigm(4, 7) = stress(5);
-    Sigm(5, 8) = stress(5);
-
-    Sigm(6, 0) = stress(4);  // XZ
-    Sigm(7, 1) = stress(4);
-    Sigm(8, 2) = stress(4);
-
-    Sigm(6, 3) = stress(5);  // YZ
-    Sigm(7, 4) = stress(5);
-    Sigm(8, 5) = stress(5);
-
-    Sigm(6, 6) = stress(3);  // ZZ
-    Sigm(7, 7) = stress(3);
-    Sigm(8, 8) = stress(3);
-
-    // Jacobian of internal forces (excluding the EAS contribution).
+    // Jacobian of internal forces (excluding the EAS contribution). The damping stress Alpha * E * strainD * d_dt
+    // depends on the coordinates also through strainD.
+    ChMatrixNM<double, 6, 24> E_strainD = E_eps * strainD;
     ChMatrixNM<double, 24, 24> KTE;
-    KTE = (strainD.transpose() * E_eps * strainD) * (m_Kfactor + m_Rfactor * m_element->m_Alpha) +
-          (Gd.transpose() * Sigm * Gd) * m_Kfactor;
+    KTE = (strainD.transpose() * E_strainD) * (m_Kfactor + m_Rfactor * m_element->m_Alpha) + (Kgeo + (strainD.transpose() * E_eps * strainD_dt) * m_element->m_Alpha) * m_Kfactor;
     KTE *= detJ0 * m_element->m_GaussScaling;
 
-    // EAS cross-dependency matrix.
-    ChMatrixNM<double, 5, 24> GDEPSP = (G.transpose() * E_eps * strainD) * (detJ0 * m_element->m_GaussScaling);
+    // EAS cross-dependency matrices, w.r.t. the coordinates and (divided by Alpha) w.r.t. the velocities
+    ChMatrixNM<double, 5, 24> GDEPSP = (G.transpose() * (E_strainD + (E_eps * strainD_dt) * m_element->m_Alpha)) * (detJ0 * m_element->m_GaussScaling);
+    ChMatrixNM<double, 5, 24> GDEPSP_dt = (G.transpose() * E_strainD) * (detJ0 * m_element->m_GaussScaling);
 
     // Load result vector (integrand)
     result.segment(0, 24 * 24) = Eigen::Map<ChVectorN<double, 24 * 24>>(KTE.data(), 24 * 24);
     result.segment(576, 5 * 24) = Eigen::Map<ChVectorN<double, 5 * 24>>(GDEPSP.data(), 5 * 24);
+    result.segment(696, 5 * 24) = Eigen::Map<ChVectorN<double, 5 * 24>>(GDEPSP_dt.data(), 5 * 24);
 }
 
 void ChElementShellANCF_3423::ComputeInternalJacobians(double Kfactor, double Rfactor) {
@@ -1023,9 +1020,9 @@ void ChElementShellANCF_3423::ComputeInternalJacobians(double Kfactor, double Rf
     // Loop over all layers.
     for (size_t kl = 0; kl < m_numLayers; kl++) {
         ShellANCF_Jacobian formula(this, Kfactor, Rfactor, kl);
-        ChVectorN<double, 696> result;
+        ChVectorN<double, 816> result;
         result.setZero();
-        ChQuadrature::Integrate3D<ChVectorN<double, 696>>(result,                          // result of integration
+        ChQuadrature::Integrate3D<ChVectorN<double, 816>>(result,                          // result of integration
                                                           formula,                         // integrand formula
                                                           -1, 1,                           // x limits
                                                           -1, 1,                           // y limits
@@ -1036,13 +1033,16 @@ void ChElementShellANCF_3423::ComputeInternalJacobians(double Kfactor, double Rf
         // Extract matrices from result of integration
         ChMatrixNM<double, 24, 24> KTE;
         ChMatrixNM<double, 5, 24> GDEPSP;
+        ChMatrixNM<double, 5, 24> GDEPSP_dt;
         KTE = Eigen::Map<ChMatrixNM<double, 24, 24>>(result.segment(0, 24 * 24).data(), 24, 24);
         GDEPSP = Eigen::Map<ChMatrixNM<double, 5, 24>>(result.segment(576, 5 * 24).data(), 5, 24);
+        GDEPSP_dt = Eigen::Map<ChMatrixNM<double, 5, 24>>(result.segment(696, 5 * 24).data(), 5, 24);
 
-        // Include EAS contribution to the stiffness component (hence scaled by Kfactor)
-        // EAS = GDEPSP' * KalphaEAS_inv * GDEPSP
+        // Include the EAS contribution (static condensation of the EAS parameters). The EAS residual depends on the
+        // coordinates (GDEPSP) and, through the structural damping, on the velocities (Alpha * GDEPSP_dt); the internal
+        // forces depend on the EAS parameters through GDEPSP_dt'.
         ChMatrixNM<double, 5, 5> KalphaEAS_inv = m_KalphaEAS[kl].inverse();
-        m_JacobianMatrix += KTE - Kfactor * GDEPSP.transpose() * KalphaEAS_inv * GDEPSP;
+        m_JacobianMatrix += KTE - GDEPSP_dt.transpose() * KalphaEAS_inv * (Kfactor * GDEPSP + (Rfactor * m_Alpha) * GDEPSP_dt);
     }
 }
 
