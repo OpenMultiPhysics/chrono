@@ -36,6 +36,7 @@ if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
   set(TESTS ${TESTS}
     utest_FEA_domain_deformation
     utest_FEA_field_data_acceleration
+    utest_FEA_thermal_convection
   )
 endif()
 
