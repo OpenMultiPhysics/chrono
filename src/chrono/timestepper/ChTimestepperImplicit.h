@@ -156,23 +156,28 @@ class ChApi ChTimestepperImplicit : public ChTimestepper {
     /// Method to allow serialization of transient data to archives.
     virtual void ArchiveOut(ChArchiveOut& archive) override {
         // version number
-        archive.VersionWrite(1);
+        archive.VersionWrite(2);
         // serialize all member data:
         archive << CHNVP(max_iters);
         archive << CHNVP(reltol);
         archive << CHNVP(abstolS);
         archive << CHNVP(abstolL);
+        archive << CHNVP(a_vel);
     }
 
     /// Method to allow de-serialization of transient data from archives.
     virtual void ArchiveIn(ChArchiveIn& archive) override {
         // version number
-        /*int version =*/archive.VersionRead();
+        int version = archive.VersionRead();
         // stream in all member data:
         archive >> CHNVP(max_iters);
         archive >> CHNVP(reltol);
         archive >> CHNVP(abstolS);
         archive >> CHNVP(abstolL);
+        if (version >= 2)
+            archive >> CHNVP(a_vel);
+        else
+            a_vel.resize(0);
     }
 
   protected:
@@ -225,6 +230,30 @@ class ChApi ChTimestepperImplicit : public ChTimestepper {
     /// Calculate error weights based on the given state and tolerances.
     void CalcErrorWeights(const ChVectorDynamic<>& x, double rtol, double atol, ChVectorDynamic<>& ewt);
 
+    /// Predict the new velocities for the Newton iteration of a step whose new positions are x_new = x0 + hx*v_new, with
+    /// one linearized step about the extrapolated guess v_guess = v + a_vel*(T - T_start), x_guess = x0 + hx*v_guess,
+    /// solved for the correction Dv = v_new - v_guess:
+    ///    [ ca*M + cv*dF/dv + cx*dF/dx   Cq' ] [ Dv    ] = [ R + hv*f(x_guess, v_guess) - ca*M*v_guess ]
+    ///    [ Cq                            0  ] [ -hv*l ]   [ -C(x0, T)/hx - Cq*v_guess                 ]
+    /// where R is the known part of the right-hand side and the matrix factors are those of the Newton iteration, with
+    /// cv = -hv and cx = -hv*hx. This is exact for linear systems, including first-order fields whose unknown is stored
+    /// at the velocity level (e.g. temperature). Constraints without position-level residual (e.g. gearboxes, or shafts
+    /// coupled to body rotations, which allow drifting) are thus enforced at the velocity level, Cq*v_new = 0, even if
+    /// the velocities at the beginning of the step violate them; the Newton corrections then keep Cq*Dv = 0 for them.
+    /// The multipliers l are stored in Dl_pred for initial-residual diagnostics and are not used as a warm start for the
+    /// Newton multipliers. The last matrix factorization is reused, unless a solver setup is pending.
+    void PredictVelocity(ChIntegrableIIorder* integrable,
+                         const ChState& x0,
+                         const ChStateDelta& v,
+                         double T,
+                         ChVectorDynamic<>& R,
+                         double hv,
+                         double hx,
+                         double ca,
+                         double cv,
+                         double cx,
+                         ChStateDelta& v_new);
+
     JacobianUpdate jacobian_update_method;  ///< Jacobian update strategy
     bool call_setup;                        ///< should the solver's Setup function be called?
     bool call_analyze;                      ///< should the solver's Setup analyze phase be called?
@@ -247,10 +276,13 @@ class ChApi ChTimestepperImplicit : public ChTimestepper {
 
     double convergence_rate;  ///< estimated Newton rate of convergence
 
-    ChStateDelta Ds;       ///< state update
-    ChVectorDynamic<> Dl;  ///< Lagrange multiplier update
-    ChVectorDynamic<> R;   ///< residual of nonlinear system (dynamics portion)
-    ChVectorDynamic<> Qc;  ///< residual of nonlinear system (constraints portion)
+    ChStateDelta Ds;            ///< state update
+    ChVectorDynamic<> Dl;       ///< Lagrange multiplier update
+    ChVectorDynamic<> R;        ///< residual of nonlinear system (dynamics portion)
+    ChVectorDynamic<> Qc;       ///< residual of nonlinear system (constraints portion)
+    ChVectorDynamic<> a_vel;    ///< step-averaged velocity rate (Vnew - V)/dt from last accepted step
+    ChVectorDynamic<> Dl_pred;  ///< scaled constraint multipliers hv*l from velocity prediction
+    double R_pred_nrm;          ///< dynamics residual norm at prediction guess (< 0 when inactive)
 
     double Qc_scale;  ///< factor converting the constraint residual Qc to a position-level constraint violation
 

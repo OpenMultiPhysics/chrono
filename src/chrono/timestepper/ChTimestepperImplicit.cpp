@@ -43,6 +43,7 @@ ChTimestepperImplicit::ChTimestepperImplicit()
       C_nrm(0),
       Ds_nrm(0),
       Dl_nrm(0),
+      R_pred_nrm(-1),
       accept_terminated(true),
       step_control(true),
       maxiters_success(3),
@@ -76,6 +77,7 @@ void ChTimestepperImplicit::SaveInternalState(ChCheckpointWriter& writer) const 
 
     writer.Write(h);
     writer.Write(num_successful_steps);
+    writer.Write(a_vel);
 }
 
 void ChTimestepperImplicit::LoadInternalState(ChCheckpointReader& reader) {
@@ -83,6 +85,10 @@ void ChTimestepperImplicit::LoadInternalState(ChCheckpointReader& reader) {
 
     reader.Read(h);
     reader.Read(num_successful_steps);
+    if (!reader.IsAtEnd())
+        reader.Read(a_vel);
+    else
+        a_vel.resize(0);
 }
 
 void ChTimestepperImplicit::Advance(double dt) {
@@ -160,18 +166,25 @@ void ChTimestepperImplicit::OnAdvance(double dt) {
 
     // Loop until reaching final time
     while (true) {
+        // With a Jacobian update at every step (or iteration), set up the matrix already for the prediction of the new
+        // state, so that no factorization of an earlier step (possibly of a different problem structure, if the system
+        // was changed without being flagged as modified) is used. The first Newton iteration then reuses it.
+        if (jacobian_update_method == JacobianUpdate::EVERY_STEP || jacobian_update_method == JacobianUpdate::EVERY_ITERATION)
+            call_setup = true;
+
+        unsigned int num_setups_before = num_step_setups;
         PrepareStep();
 
         // Perform Newton iterations to solve for state at T+h
         Ds_nrm_hist.fill(0.0);
         Dl_nrm_hist.fill(0.0);
         bool converged = false;
-        jacobian_is_current = false;
+        jacobian_is_current = num_step_setups > num_setups_before;  // set up for the prediction
 
         unsigned int iteration;
         for (iteration = 0; iteration < max_iters; iteration++) {
             // Check if a Jacobian update is required
-            if (jacobian_update_method == JacobianUpdate::EVERY_STEP && iteration == 0)
+            if (jacobian_update_method == JacobianUpdate::EVERY_STEP && iteration == 0 && !jacobian_is_current)
                 call_setup = true;
             if (jacobian_update_method == JacobianUpdate::EVERY_ITERATION)
                 call_setup = true;
@@ -395,6 +408,82 @@ void ChTimestepperImplicit::CalcErrorWeights(const ChVectorDynamic<>& x,
     ewt = (rtol * x.cwiseAbs() + atol).cwiseInverse();
 }
 
+// Linearizing ca*M*v_new - hv*f(x0 + hx*v_new, v_new) = R + hv*Cq'*l and C(x0 + hx*v_new, T) = 0 about the
+// extrapolated guess v_guess = v + a_vel*(T - T_start), x_guess = x0 + hx*v_guess gives a linear system for the
+// correction Dv = v_new - v_guess:
+//    [ ca*M + cv*dF/dv + cx*dF/dx   Cq' ] [ Dv    ] = [ R + hv*f(x_guess, v_guess) - ca*M*v_guess ]
+//    [ Cq                            0  ] [ -hv*l ]   [ -C(x0, T)/hx - Cq*v_guess                 ]
+// with cv = -hv and cx = -hv*hx (all callers). Evaluating the forces and Jacobians at the same guess state (x_guess,
+// v_guess) ensures elements that cache data in their force evaluation (e.g. ChElementShellANCF_3423,
+// ChElementShellReissner4) build consistent matrices without an extra dummy solve, and keeps the prediction exact for
+// linear systems, including first-order fields whose unknown is stored at the velocity level (e.g. temperature). Using
+// the step-averaged velocity rate a_vel = (Vnew - V)/dt from the last accepted step avoids end-of-step acceleration
+// overshoots (e.g. in HHT on stiff problems) while keeping (x_guess, v_guess) consistent for rotating meshes so that a
+// modified Newton iteration reusing the factorization does not see spurious velocity-dependent stiffness terms. The
+// predicted multipliers are stored in Dl_pred for initial-residual diagnostics and are not used as a Newton warm start,
+// since the Newton matrix omits the geometric stiffness of the constraints d(Cq'*l)/dq.
+void ChTimestepperImplicit::PredictVelocity(ChIntegrableIIorder* integrable,
+                                            const ChState& x0,
+                                            const ChStateDelta& v,
+                                            double T,
+                                            ChVectorDynamic<>& R,
+                                            double hv,
+                                            double hx,
+                                            double ca,
+                                            double cv,
+                                            double cx,
+                                            ChStateDelta& v_new) {
+    // Obtain T_start (the beginning of the current step, currently held by the integrable).
+    ChState x_start(x0.size(), integrable);
+    ChStateDelta v_start(v.size(), integrable);
+    double T_start = T;
+    integrable->StateGather(x_start, v_start, T_start);
+
+    // Evaluate position/time constraints at (x0, v, T) before moving the system to the guess state.
+    const unsigned int nc = integrable->GetNumConstraints();
+    ChVectorDynamic<> Qc_pred = ChVectorDynamic<>::Zero(nc);
+    if (nc > 0) {
+        integrable->StateScatter(x0, v, T, UpdateFlags::UPDATE_ALL_NO_VISUAL);
+        integrable->LoadConstraint_C(Qc_pred, 1.0 / hx, 0.0, Qc_do_clamp, Qc_clamping);
+    }
+
+    ChStateDelta v_guess(v);
+    if (a_vel.size() == v.size())
+        v_guess += a_vel * (T - T_start);
+    ChState x_guess(x0.size(), integrable);
+    integrable->StateIncrementX(x_guess, x0, v_guess * hx);
+    integrable->StateScatter(x_guess, v_guess, T, UpdateFlags::UPDATE_ALL_NO_VISUAL);
+
+    // LoadResidual_F evaluates forces at (x_guess, v_guess) before StateSolveCorrection loads the Jacobians.
+    integrable->LoadResidual_F(R, hv);
+    integrable->LoadResidual_Mv(R, v_guess, -ca);
+    // LoadConstraint_Cqv loads the constraint Jacobians at the guess. Like the Jacobians loaded by a solver setup, they
+    // are used for the residual term Cq'*l of the Newton iterations that follow, until the next setup.
+    if (nc > 0)
+        integrable->LoadConstraint_Cqv(Qc_pred, v_guess, 1.0);
+
+    ChStateDelta Dv(v.size(), integrable);
+    Dv.setZero(v.size(), integrable);
+    Dl_pred = ChVectorDynamic<>::Zero(nc);
+    integrable->StateSolveCorrection(       //
+        Dv, Dl_pred, R, Qc_pred,            //
+        ca, cv, cx,                         // factors for M, dF/dv, dF/dx
+        x_guess, v_guess, T,                // not used here (scatter = false)
+        false,                              // do not scatter
+        UpdateFlags::UPDATE_ALL_NO_VISUAL,  // no need for full update, since no scatter
+        call_setup,                         // set up the matrix if requested
+        call_analyze                        // analyze sparsity if requested
+    );
+    if (call_setup) {
+        call_setup = false;
+        call_analyze = false;
+        num_step_setups++;
+    }
+    num_step_solves++;
+
+    v_new = v_guess + Dv;
+}
+
 std::string ChTimestepperImplicit::GetJacobianUpdateMethodAsString(JacobianUpdate jacobian_update) {
     switch (jacobian_update) {
         case JacobianUpdate::EVERY_ITERATION:
@@ -434,10 +523,14 @@ void ChTimestepperEulerImplicit::OnAdvance(double dt) {
 
     integrable->StateGather(X, V, T);  // state <- system
 
-    // Extrapolate a prediction as warm start
+    // Predict v_new with a linearized step, x_new = X + dt*v_new, as warm start. The matrix is set up in every step, so
+    // that no factorization of an earlier step (possibly of a different problem structure) is used.
+    R.setZero();
+    integrable->LoadResidual_Mv(R, V, 1.0);  // R = M*v_old
+    call_setup = true;
+    PredictVelocity(integrable, X, V, T + dt, R, dt, dt, 1.0, -dt, -dt * dt, Vnew);
 
-    Xnew = X + V * dt;
-    Vnew = V;  //+ A()*dt;
+    Xnew = X + Vnew * dt;
 
     // Use Newton iteration to solve for v_new
     //
@@ -496,8 +589,8 @@ void ChTimestepperEulerImplicit::OnAdvance(double dt) {
     if (!converged)
         ProcessTerminatedSolve(GetResidualTestReport());
 
-    integrable->StateScatterAcceleration(
-        (Vnew - V) * (1 / dt));  // -> system auxiliary data (i.e acceleration as measure, fits DVI/MDI)
+    a_vel = (Vnew - V) * (1 / dt);
+    integrable->StateScatterAcceleration(ChStateDelta(a_vel, integrable));  // -> system auxiliary data (i.e acceleration as measure, fits DVI/MDI)
 
     X = Xnew;
     V = Vnew;
@@ -761,11 +854,6 @@ void ChTimestepperTrapezoidal::OnAdvance(double dt) {
     integrable->StateGather(X, V, T);  // state <- system
     // integrable->StateGatherReactions(L); // <- system  assume l_old = 0;  otherwise DAE gives oscillatory reactions
 
-    // extrapolate a prediction as a warm start
-
-    Xnew = X + V * dt;
-    Vnew = V;  // +A()*dt;
-
     // Use Newton iteration to solve for v_new
     //
     // [M-dt/2*dF/dv-dt^2/4*dF/dx  Cq'] [Ds      ] = [M*(v_old - v_new) + dt/2(f_old + f_new  + Cq*l_old + Cq*l_new)]
@@ -774,6 +862,14 @@ void ChTimestepperTrapezoidal::OnAdvance(double dt) {
     integrable->LoadResidual_F(Rold, dt * 0.5);  // dt/2*f_old
     integrable->LoadResidual_Mv(Rold, V, 1.0);   // M*v_old
     // integrable->LoadResidual_CqL(Rold, L, dt*0.5); // dt/2*l_old   assume L_old = 0
+
+    // Predict v_new with a linearized step, x_new = X + dt/2*v_old + dt/2*v_new, as warm start. The matrix is set up in
+    // every step, so that no factorization of an earlier step (possibly of a different problem structure) is used.
+    R = Rold;
+    call_setup = true;
+    PredictVelocity(integrable, X + V * (dt * 0.5), V, T + dt, R, dt * 0.5, dt * 0.5, 1.0, -dt * 0.5, -dt * dt * 0.25, Vnew);
+
+    Xnew = X + ((Vnew + V) * (dt * 0.5));
 
     bool converged = false;
     unsigned int iteration;
@@ -827,8 +923,8 @@ void ChTimestepperTrapezoidal::OnAdvance(double dt) {
     if (!converged)
         ProcessTerminatedSolve(GetResidualTestReport());
 
-    integrable->StateScatterAcceleration(
-        (Vnew - V) * (1 / dt));  // -> system auxiliary data (i.e acceleration as measure, fits DVI/MDI)
+    a_vel = (Vnew - V) * (1 / dt);
+    integrable->StateScatterAcceleration(ChStateDelta(a_vel, integrable));  // -> system auxiliary data (i.e acceleration as measure, fits DVI/MDI)
 
     X = Xnew;
     V = Vnew;
@@ -999,17 +1095,28 @@ void ChTimestepperNewmark::OnAdvance(double dt) {
     integrable->StateGather(X, V, T);  // state <- system
     integrable->StateGatherAcceleration(A);
 
-    // Prediction for Newton from the update formulas of the method (as in the iterations below), with zero new
-    // accelerations
-    Xnew = X + V * dt + A * (dt * dt * (0.5 - beta));
-    Vnew = V + A * (dt * (1.0 - gamma));
+    // Predict v_new with a linearized step as warm start. With v0 = v_old + dt*(1-gamma)*a_old, the new state is
+    // v_new = v0 + dt*gamma*a_new and x_new = x0 + dt*beta/gamma*v_new, x0 = x_old + dt*v_old + dt^2*(0.5-beta)*a_old -
+    // dt*beta/gamma*v0.
+    ChStateDelta v0 = V + A * (dt * (1.0 - gamma));
+    ChStateDelta dx0 = V * dt + A * (dt * dt * (0.5 - beta)) - v0 * (dt * beta / gamma);
+    // The matrix is set up for the prediction in every step (so that no factorization of an earlier step, possibly of a
+    // different problem structure, is used) and reused by the first Newton iteration.
+    R.setZero();
+    integrable->LoadResidual_Mv(R, v0, 1.0);  // R = M*v0
+    call_setup = true;
+    PredictVelocity(integrable, X + dx0, V, T + dt, R, dt * gamma, dt * beta / gamma, 1.0, -dt * gamma, -dt * dt * beta, Vnew);
+    double R_prev = R.lpNorm<Eigen::Infinity>() / (dt * gamma);
+
+    Anew = (Vnew - v0) * (1.0 / (dt * gamma));
+    Xnew = X + V * dt + A * (dt * dt * (0.5 - beta)) + Anew * (dt * dt * beta);
 
     // Use Newton to solve for a_new
     //
     // [ M - dt*gamma*dF/dv - dt^2*beta*dF/dx    Cq' ] [ Ds   ] = [ -M*(a_new) + f_new + Cq*l_new ]
     // [ Cq                                      0   ] [ -Dl  ] = [ -1/(beta*dt^2)*C              ]
     //
-    call_setup = true;
+    call_setup = (jacobian_update_method == JacobianUpdate::EVERY_ITERATION);
 
     bool converged = false;
     unsigned int iteration;
@@ -1042,6 +1149,19 @@ void ChTimestepperNewmark::OnAdvance(double dt) {
             }
             converged = true;
             break;
+        }
+
+        // With modified Newton, refresh an out-of-date Jacobian already on the first iteration if the prediction
+        // increased the dynamics residual (accounting for the predicted constraint reactions discarded at start).
+        if (iteration == 0 && !call_setup && jacobian_update_method != JacobianUpdate::NEVER) {
+            double R_chk_nrm = R_nrm;
+            if (Dl_pred.size() > 0) {
+                ChVectorDynamic<> R_chk = R;
+                integrable->LoadResidual_CqL(R_chk, Dl_pred, 1.0 / (dt * gamma));
+                R_chk_nrm = R_chk.lpNorm<Eigen::Infinity>();
+            }
+            if (R_chk_nrm > std::max(R_prev, abstolS))
+                call_setup = true;
         }
 
         if (verbose && jacobian_update_method != JacobianUpdate::EVERY_ITERATION && call_setup)
@@ -1079,6 +1199,8 @@ void ChTimestepperNewmark::OnAdvance(double dt) {
 
     if (!converged)
         ProcessTerminatedSolve(GetResidualTestReport());
+
+    a_vel = (Vnew - V) * (1 / dt);
 
     X = Xnew;
     V = Vnew;
