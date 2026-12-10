@@ -6,6 +6,7 @@ SET(TESTS
     utest_CH_admm_boxed_clutch
     utest_CH_speed_motor_hht_startup
     utest_CH_link_mate_orthogonal_hht
+    utest_CH_smc_jacobian
     utest_CH_compute_contact
     utest_CH_contact_point_speed
     utest_CH_assembly
