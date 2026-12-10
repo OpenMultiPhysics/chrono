@@ -14,6 +14,7 @@
 
 #include <cmath>
 
+#include "chrono/input_output/ChCheckpointBlock.h"
 #include "chrono/timestepper/ChTimestepperExplicit.h"
 
 namespace chrono {
@@ -348,7 +349,15 @@ CH_FACTORY_REGISTER(ChTimestepperLeapfrog)
 CH_UPCASTING(ChTimestepperLeapfrog, ChTimestepperIIorder)
 CH_UPCASTING(ChTimestepperLeapfrog, ChTimestepperExplicit)
 
-ChTimestepperLeapfrog::ChTimestepperLeapfrog(ChIntegrableIIorder* intgr) : ChTimestepperIIorder(intgr) {}
+ChTimestepperLeapfrog::ChTimestepperLeapfrog(ChIntegrableIIorder* intgr) : ChTimestepperIIorder(intgr) {
+    Aold.setZero(1, intgr);
+}
+
+void ChTimestepperLeapfrog::SetIntegrable(ChIntegrableIIorder* intgr) {
+    ChTimestepperIIorder::SetIntegrable(intgr);
+    Aold.setZero(1, intgr);
+    m_have_acc = false;
+}
 
 // Performs a step of a Leapfrog explicit integrator.
 // It is a symplectic method, with 2nd order accuracy, at least when F depends on positions only.
@@ -360,22 +369,37 @@ void ChTimestepperLeapfrog::Advance(double dt) {
 
     // setup auxiliary vectors
     L.setZero(integrable->GetNumConstraints());
-    Aold.setZero(integrable->GetNumCoordsVelLevel(), integrable);
+    const unsigned int n_v = integrable->GetNumCoordsVelLevel();
+    if (Aold.size() != n_v) {
+        Aold.setZero(n_v, integrable);
+        m_have_acc = false;
+    }
 
+    const double T_prev = T;
     integrable->StateGather(X, V, T);  // state <- system
-    integrable->StateGatherAcceleration(Aold);
+    if (T != T_prev) {
+        m_have_acc = false;
+    }
+
+    if (!m_have_acc) {
+        // Compute initial acceleration a(t) on first step (or after state/time reset)
+        integrable->StateSolveA(Aold, L, X, V, T, dt, false, UpdateFlags::UPDATE_ALL_NO_VISUAL, lumping_parameters);
+        m_have_acc = true;
+    } else {
+        integrable->StateGatherAcceleration(Aold);
+    }
 
     // advance X (uses last A)
     X = X + V * dt + Aold * (0.5 * dt * dt);
 
-    // computes new A  (NOTE!!true for imposing a state-> system scatter update,because X changed..)
-    integrable->StateSolveA(A, L, X, V, T, dt, true, UpdateFlags::UPDATE_ALL_NO_VISUAL, lumping_parameters);  // Dv/dt = f(x,v,T)   Dv = f(x,v,T)*dt
+    // computes new A at T + dt (NOTE!!true for imposing a state-> system scatter update,because X changed..)
+    integrable->StateSolveA(A, L, X, V, T + dt, dt, true, UpdateFlags::UPDATE_ALL_NO_VISUAL, lumping_parameters);
 
     // advance V
-
     V = V + (Aold + A) * (0.5 * dt);
 
     T += dt;
+    Aold = A;
 
     integrable->StateScatter(X, V, T, UpdateFlags::UPDATE_ALL);  // state -> system
     integrable->StateScatterAcceleration(A);  // -> system auxiliary data
@@ -383,17 +407,53 @@ void ChTimestepperLeapfrog::Advance(double dt) {
     integrable->StateOnEndStep(T);            // finalize step, ex. for plasticity etc.
 }
 
+void ChTimestepperLeapfrog::SaveInternalState(ChCheckpointWriter& writer) const {
+    ChTimestepperExplicit::SaveInternalState(writer);
+
+    writer.Write(T);
+    writer.Write(m_have_acc ? 1 : 0);
+    writer.Write(Aold);
+}
+
+void ChTimestepperLeapfrog::LoadInternalState(ChCheckpointReader& reader) {
+    ChTimestepperExplicit::LoadInternalState(reader);
+
+    if (!reader.IsAtEnd()) {
+        reader.Read(T);
+        int have_acc = 0;
+        reader.Read(have_acc);
+        m_have_acc = (have_acc != 0);
+        reader.Read(Aold);
+    } else {
+        m_have_acc = false;
+    }
+}
+
 void ChTimestepperLeapfrog::ArchiveOut(ChArchiveOut& archive) {
     // version number
     archive.VersionWrite<ChTimestepperLeapfrog>();
 
     ChTimestepperExplicit::ArchiveOut(archive);
+
+    // serialize all member data:
+    archive << CHNVP(T);
+    archive << CHNVP(Aold);
+    archive << CHNVP(m_have_acc);
 }
 void ChTimestepperLeapfrog::ArchiveIn(ChArchiveIn& archive) {
     // version number
-    /*int version =*/archive.VersionRead<ChTimestepperLeapfrog>();
+    int version = archive.VersionRead<ChTimestepperLeapfrog>();
 
     ChTimestepperExplicit::ArchiveIn(archive);
+
+    // stream in all member data:
+    if (version >= 1) {
+        archive >> CHNVP(T);
+        archive >> CHNVP(Aold);
+        archive >> CHNVP(m_have_acc);
+    } else {
+        m_have_acc = false;
+    }
 }
 
 }  // end namespace chrono
