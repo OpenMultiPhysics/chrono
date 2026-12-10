@@ -197,8 +197,23 @@ class ChApi ChTimestepperLeapfrog : public ChTimestepperIIorder, public ChTimest
     /// Return the associated integrable object.
     virtual ChIntegrable* GetIntegrable() const override { return integrable; }
 
+    /// Set the integrable object.
+    virtual void SetIntegrable(ChIntegrableIIorder* intgr) override;
+
+    /// Set the current time.
+    virtual void SetTime(double mt) override {
+        T = mt;
+        m_have_acc = false;
+    }
+
     /// Performs an integration timestep.
     virtual void Advance(double dt) override;
+
+    /// Save the last-step acceleration flag and vector, for checkpointing.
+    virtual void SaveInternalState(ChCheckpointWriter& writer) const override;
+
+    /// Load the last-step acceleration flag and vector, as saved by SaveInternalState.
+    virtual void LoadInternalState(ChCheckpointReader& reader) override;
 
     /// Method to allow serialization of transient data to archives.
     virtual void ArchiveOut(ChArchiveOut& archive) override;
@@ -208,7 +223,10 @@ class ChApi ChTimestepperLeapfrog : public ChTimestepperIIorder, public ChTimest
 
   protected:
     ChStateDelta Aold;
+    bool m_have_acc = false;
 };
+
+CH_CLASS_VERSION(ChTimestepperLeapfrog, 1)
 
 /// @} chrono_timestepper
 
