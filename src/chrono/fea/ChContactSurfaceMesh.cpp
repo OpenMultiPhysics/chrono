@@ -14,7 +14,6 @@
 
 #include <unordered_map>
 #include <map>
-#include <set>
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -148,6 +147,122 @@ static void ClosestTriangleBarycentric(const ChVector3d& P, const ChVector3d& A1
             u = 0.0;
             v = t;
         }
+    }
+}
+
+template <typename NodeT, typename AddFaceFn>
+static void BuildContactFacesFromTriplets(const std::vector<std::array<std::shared_ptr<NodeT>, 3>>& triangle_ptrs, AddFaceFn&& add_face) {
+    // Map node pointers to deterministic encounter indices so edge and ownership resolution does not depend on heap
+    // addresses.
+    std::unordered_map<NodeT*, int> node_ids;
+    std::vector<std::array<int, 3>> tri_ids;
+    tri_ids.reserve(triangle_ptrs.size());
+    int next_id = 0;
+    for (const auto& tri : triangle_ptrs) {
+        std::array<int, 3> ids;
+        for (int k = 0; k < 3; ++k) {
+            auto [it_node, inserted] = node_ids.emplace(tri[k].get(), next_id);
+            if (inserted)
+                ++next_id;
+            ids[k] = it_node->second;
+        }
+        tri_ids.push_back(ids);
+    }
+
+    auto make_edge = [](int a, int b) -> std::pair<int, int> { return a <= b ? std::pair<int, int>(a, b) : std::pair<int, int>(b, a); };
+
+    std::multimap<std::pair<int, int>, int> edge_map;
+    for (int it = 0; it < (int)tri_ids.size(); ++it) {
+        edge_map.insert({make_edge(tri_ids[it][0], tri_ids[it][1]), it});
+        edge_map.insert({make_edge(tri_ids[it][1], tri_ids[it][2]), it});
+        edge_map.insert({make_edge(tri_ids[it][2], tri_ids[it][0]), it});
+    }
+
+    std::vector<std::array<int, 4>> tri_map(tri_ids.size());
+    for (int it = 0; it < (int)tri_ids.size(); ++it) {
+        tri_map[it] = {it, -1, -1, -1};
+        std::pair<int, int> edges[3] = {
+            make_edge(tri_ids[it][0], tri_ids[it][1]),
+            make_edge(tri_ids[it][1], tri_ids[it][2]),
+            make_edge(tri_ids[it][2], tri_ids[it][0]),
+        };
+        for (int e = 0; e < 3; ++e) {
+            auto ret = edge_map.equal_range(edges[e]);
+            for (auto fedge = ret.first; fedge != ret.second; ++fedge) {
+                if (fedge->second != it) {
+                    tri_map[it][1 + e] = fedge->second;
+                    break;
+                }
+            }
+        }
+    }
+
+    std::map<std::pair<int, int>, std::pair<int, int>> winged_edges;
+    for (auto aedge = edge_map.begin(); aedge != edge_map.end(); ++aedge) {
+        auto ret = edge_map.equal_range(aedge->first);
+        int nt = 0;
+        std::pair<int, int> wingedge = aedge->first;
+        std::pair<int, int> wingtri(-1, -1);
+        for (auto fedge = ret.first; fedge != ret.second; ++fedge) {
+            if (fedge->second == -1)
+                break;
+            if (nt == 0)
+                wingtri.first = fedge->second;
+            if (nt == 1)
+                wingtri.second = fedge->second;
+            ++nt;
+            if (nt == 2)
+                break;
+        }
+        if (nt == 2 || nt == 1) {
+            winged_edges.insert({wingedge, wingtri});
+            aedge->second = -1;
+        }
+    }
+
+    std::vector<bool> added_vertexes(next_id, false);
+    for (int it = 0; it < (int)tri_ids.size(); ++it) {
+        auto medgeA = make_edge(tri_ids[it][0], tri_ids[it][1]);
+        auto medgeB = make_edge(tri_ids[it][1], tri_ids[it][2]);
+        auto medgeC = make_edge(tri_ids[it][2], tri_ids[it][0]);
+
+        auto wingedgeA = winged_edges.find(medgeA);
+        auto wingedgeB = winged_edges.find(medgeB);
+        auto wingedgeC = winged_edges.find(medgeC);
+
+        auto get_wing_vertex = [&](int neighbor_tri, const std::pair<int, int>& edge_key) -> std::shared_ptr<NodeT> {
+            if (neighbor_tri == -1)
+                return nullptr;
+            for (int k = 1; k < 3; ++k) {
+                if (tri_ids[neighbor_tri][k] != edge_key.first && tri_ids[neighbor_tri][k] != edge_key.second)
+                    return triangle_ptrs[neighbor_tri][k];
+            }
+            return triangle_ptrs[neighbor_tri][0];
+        };
+
+        auto i_wingvertex_A = get_wing_vertex(tri_map[it][1], wingedgeA->first);
+        auto i_wingvertex_B = get_wing_vertex(tri_map[it][2], wingedgeB->first);
+        auto i_wingvertex_C = get_wing_vertex(tri_map[it][3], wingedgeC->first);
+
+        bool owns_node1 = !added_vertexes[tri_ids[it][0]];
+        bool owns_node2 = !added_vertexes[tri_ids[it][1]];
+        bool owns_node3 = !added_vertexes[tri_ids[it][2]];
+
+        bool owns_edge1 = (wingedgeA->second.first != -1);
+        bool owns_edge2 = (wingedgeB->second.first != -1);
+        bool owns_edge3 = (wingedgeC->second.first != -1);
+
+        add_face(triangle_ptrs[it][0], triangle_ptrs[it][1], triangle_ptrs[it][2], wingedgeA->second.second != -1 ? i_wingvertex_A : triangle_ptrs[it][2],
+                 wingedgeB->second.second != -1 ? i_wingvertex_B : triangle_ptrs[it][0], wingedgeC->second.second != -1 ? i_wingvertex_C : triangle_ptrs[it][1], owns_node1,
+                 owns_node2, owns_node3, owns_edge1, owns_edge2, owns_edge3);
+
+        added_vertexes[tri_ids[it][0]] = true;
+        added_vertexes[tri_ids[it][1]] = true;
+        added_vertexes[tri_ids[it][2]] = true;
+
+        wingedgeA->second.first = -1;
+        wingedgeB->second.first = -1;
+        wingedgeC->second.first = -1;
     }
 }
 
@@ -1457,6 +1572,24 @@ void ChContactSurfaceMesh::AddFacesFromBoundary(std::shared_ptr<ChFEModel> meshm
         }
     }
 
+    // Sort boundary faces deterministically by vertex reference positions because ChFEModel iterates an unordered_map
+    auto node_less = [](const std::shared_ptr<ChNodeFEAfieldXYZ>& a, const std::shared_ptr<ChNodeFEAfieldXYZ>& b) {
+        if (a->x() != b->x())
+            return a->x() < b->x();
+        if (a->y() != b->y())
+            return a->y() < b->y();
+        return a->z() < b->z();
+    };
+    std::sort(triangles_ptrs.begin(), triangles_ptrs.end(), [&](const auto& t1, const auto& t2) {
+        for (int k = 0; k < 3; ++k) {
+            if (node_less(t1[k], t2[k]))
+                return true;
+            if (node_less(t2[k], t1[k]))
+                return false;
+        }
+        return false;
+    });
+
     // Create collision triangles from node triplets
     AddFacesFromTripletsXYZfield(triangles_ptrs, field, sphere_swept);
 }
@@ -1465,557 +1598,25 @@ void ChContactSurfaceMesh::AddFacesFromBoundary(std::shared_ptr<ChFEModel> meshm
 
 void ChContactSurfaceMesh::AddFacesFromTripletsXYZ(const std::vector<NodeTripletXYZ>& triangle_ptrs,
                                                    double sphere_swept) {
-    std::vector<std::array<ChNodeFEAxyz*, 3>> triangles;
-    for (const auto& tri : triangle_ptrs) {
-        triangles.push_back({{tri[0].get(), tri[1].get(), tri[2].get()}});
-    }
-
-    // Compute triangles connectivity
-    std::multimap<std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*>, int> edge_map;
-
-    for (int it = 0; it < triangles.size(); ++it) {
-        // edges = pairs of vertices indexes
-        std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*> medgeA(triangles[it][0], triangles[it][1]);
-        std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*> medgeB(triangles[it][1], triangles[it][2]);
-        std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*> medgeC(triangles[it][2], triangles[it][0]);
-        // vertex indexes in edges: always in increasing order to avoid ambiguous duplicated edges
-        if (medgeA.first > medgeA.second)
-            medgeA = std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*>(medgeA.second, medgeA.first);
-        if (medgeB.first > medgeB.second)
-            medgeB = std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*>(medgeB.second, medgeB.first);
-        if (medgeC.first > medgeC.second)
-            medgeC = std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*>(medgeC.second, medgeC.first);
-        edge_map.insert({medgeA, it});
-        edge_map.insert({medgeB, it});
-        edge_map.insert({medgeC, it});
-    }
-
-    // Create a map of neighboring triangles, vector of:
-    // [Ti TieA TieB TieC]
-    std::vector<std::array<int, 4>> tri_map;
-    tri_map.resize(triangles.size());
-
-    for (int it = 0; it < triangles.size(); ++it) {
-        tri_map[it][0] = it;
-        tri_map[it][1] = -1;  // default no neighbor
-        tri_map[it][2] = -1;  // default no neighbor
-        tri_map[it][3] = -1;  // default no neighbor
-        // edges = pairs of vertices indexes
-        std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*> medgeA(triangles[it][0], triangles[it][1]);
-        std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*> medgeB(triangles[it][1], triangles[it][2]);
-        std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*> medgeC(triangles[it][2], triangles[it][0]);
-        // vertex indexes in edges: always in increasing order to avoid ambiguous duplicated edges
-        if (medgeA.first > medgeA.second)
-            medgeA = std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*>(medgeA.second, medgeA.first);
-        if (medgeB.first > medgeB.second)
-            medgeB = std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*>(medgeB.second, medgeB.first);
-        if (medgeC.first > medgeC.second)
-            medgeC = std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*>(medgeC.second, medgeC.first);
-        auto retA = edge_map.equal_range(medgeA);
-        for (auto fedge = retA.first; fedge != retA.second; ++fedge) {
-            if (fedge->second != it) {
-                tri_map[it][1] = fedge->second;
-                break;
-            }
-        }
-        auto retB = edge_map.equal_range(medgeB);
-        for (auto fedge = retB.first; fedge != retB.second; ++fedge) {
-            if (fedge->second != it) {
-                tri_map[it][2] = fedge->second;
-                break;
-            }
-        }
-        auto retC = edge_map.equal_range(medgeC);
-        for (auto fedge = retC.first; fedge != retC.second; ++fedge) {
-            if (fedge->second != it) {
-                tri_map[it][3] = fedge->second;
-                break;
-            }
-        }
-    }
-
-    std::map<std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*>, std::pair<int, int>> winged_edges;
-    bool allow_single_wing = true;
-
-    for (auto aedge = edge_map.begin(); aedge != edge_map.end(); ++aedge) {
-        auto ret = edge_map.equal_range(aedge->first);
-        int nt = 0;
-        std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*> wingedge;
-        std::pair<int, int> wingtri;
-        wingtri.first = -1;
-        wingtri.second = -1;
-        for (auto fedge = ret.first; fedge != ret.second; ++fedge) {
-            if (fedge->second == -1)
-                break;
-            wingedge.first = fedge->first.first;
-            wingedge.second = fedge->first.second;
-            if (nt == 0)
-                wingtri.first = fedge->second;
-            if (nt == 1)
-                wingtri.second = fedge->second;
-            ++nt;
-            if (nt == 2)
-                break;
-        }
-        if ((nt == 2) || ((nt == 1) && allow_single_wing)) {
-            winged_edges.insert(std::pair<std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*>, std::pair<int, int>>(
-                wingedge, wingtri));  // ok found winged edge!
-            aedge->second = -1;       // deactivate this way otherwise found again by sister
-        }
-    }
-
-    // Create triangles with collision models
-    std::set<ChNodeFEAxyz*> added_vertexes;
-
-    // iterate on triangles
-    for (int it = 0; it < triangles.size(); ++it) {
-        // edges = pairs of vertices indexes
-        std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*> medgeA(triangles[it][0], triangles[it][1]);
-        std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*> medgeB(triangles[it][1], triangles[it][2]);
-        std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*> medgeC(triangles[it][2], triangles[it][0]);
-        // vertex indexes in edges: always in increasing order to avoid ambiguous duplicated edges
-        if (medgeA.first > medgeA.second)
-            medgeA = std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*>(medgeA.second, medgeA.first);
-        if (medgeB.first > medgeB.second)
-            medgeB = std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*>(medgeB.second, medgeB.first);
-        if (medgeC.first > medgeC.second)
-            medgeC = std::pair<ChNodeFEAxyz*, ChNodeFEAxyz*>(medgeC.second, medgeC.first);
-        auto wingedgeA = winged_edges.find(medgeA);
-        auto wingedgeB = winged_edges.find(medgeB);
-        auto wingedgeC = winged_edges.find(medgeC);
-
-        std::shared_ptr<ChNodeFEAxyz> i_wingvertex_A = nullptr;
-        std::shared_ptr<ChNodeFEAxyz> i_wingvertex_B = nullptr;
-        std::shared_ptr<ChNodeFEAxyz> i_wingvertex_C = nullptr;
-
-        if (tri_map[it][1] != -1) {
-            i_wingvertex_A = triangle_ptrs[tri_map[it][1]][0];
-            if (triangles[tri_map[it][1]][1] != wingedgeA->first.first &&
-                triangles[tri_map[it][1]][1] != wingedgeA->first.second)
-                i_wingvertex_A = triangle_ptrs[tri_map[it][1]][1];
-            if (triangles[tri_map[it][1]][2] != wingedgeA->first.first &&
-                triangles[tri_map[it][1]][2] != wingedgeA->first.second)
-                i_wingvertex_A = triangle_ptrs[tri_map[it][1]][2];
-        }
-
-        if (tri_map[it][2] != -1) {
-            i_wingvertex_B = triangle_ptrs[tri_map[it][2]][0];
-            if (triangles[tri_map[it][2]][1] != wingedgeB->first.first &&
-                triangles[tri_map[it][2]][1] != wingedgeB->first.second)
-                i_wingvertex_B = triangle_ptrs[tri_map[it][2]][1];
-            if (triangles[tri_map[it][2]][2] != wingedgeB->first.first &&
-                triangles[tri_map[it][2]][2] != wingedgeB->first.second)
-                i_wingvertex_B = triangle_ptrs[tri_map[it][2]][2];
-        }
-
-        if (tri_map[it][3] != -1) {
-            i_wingvertex_C = triangle_ptrs[tri_map[it][3]][0];
-            if (triangles[tri_map[it][3]][1] != wingedgeC->first.first &&
-                triangles[tri_map[it][3]][1] != wingedgeC->first.second)
-                i_wingvertex_C = triangle_ptrs[tri_map[it][3]][1];
-            if (triangles[tri_map[it][3]][2] != wingedgeC->first.first &&
-                triangles[tri_map[it][3]][2] != wingedgeC->first.second)
-                i_wingvertex_C = triangle_ptrs[tri_map[it][3]][2];
-        }
-
-        bool owns_node1 = (added_vertexes.find(triangles[it][0]) == added_vertexes.end());
-        bool owns_node2 = (added_vertexes.find(triangles[it][1]) == added_vertexes.end());
-        bool owns_node3 = (added_vertexes.find(triangles[it][2]) == added_vertexes.end());
-
-        bool owns_edge1 = (wingedgeA->second.first != -1);
-        bool owns_edge2 = (wingedgeB->second.first != -1);
-        bool owns_edge3 = (wingedgeC->second.first != -1);
-
-        AddFace(triangle_ptrs[it][0], triangle_ptrs[it][1], triangle_ptrs[it][2],
-                // if no wing vertex (ie. 'free' edge), point to vertex opposite to the edge
-                wingedgeA->second.second != -1 ? i_wingvertex_A : triangle_ptrs[it][2],
-                wingedgeB->second.second != -1 ? i_wingvertex_B : triangle_ptrs[it][0],
-                wingedgeC->second.second != -1 ? i_wingvertex_C : triangle_ptrs[it][1],
-                // are vertices owned by this triangle?
-                owns_node1, owns_node2, owns_node3,
-                // are edges owned by this triangle? (if not, they belong to a neighboring triangle)
-                owns_edge1, owns_edge2, owns_edge3,
-                // triangle thickness
-                sphere_swept);
-
-        // Mark added vertices
-        added_vertexes.insert(triangles[it][0]);
-        added_vertexes.insert(triangles[it][1]);
-        added_vertexes.insert(triangles[it][2]);
-
-        // Mark added edges, setting to -1 the 'ti' id of 1st triangle in winged edge {{vi,vj}{ti,tj}}
-        wingedgeA->second.first = -1;
-        wingedgeB->second.first = -1;
-        wingedgeC->second.first = -1;
-    }
+    BuildContactFacesFromTriplets(triangle_ptrs, [&](std::shared_ptr<ChNodeFEAxyz> n1, std::shared_ptr<ChNodeFEAxyz> n2, std::shared_ptr<ChNodeFEAxyz> n3,
+                                                     std::shared_ptr<ChNodeFEAxyz> w1, std::shared_ptr<ChNodeFEAxyz> w2, std::shared_ptr<ChNodeFEAxyz> w3, bool o1, bool o2,
+                                                     bool o3, bool e1, bool e2, bool e3) { AddFace(n1, n2, n3, w1, w2, w3, o1, o2, o3, e1, e2, e3, sphere_swept); });
 }
 
 void ChContactSurfaceMesh::AddFacesFromTripletsXYZrot(const std::vector<NodeTripletXYZrot>& triangle_ptrs,
                                                       double sphere_swept) {
-    std::vector<std::array<ChNodeFEAxyzrot*, 3>> triangles;
-    for (const auto& tri : triangle_ptrs) {
-        triangles.push_back({{tri[0].get(), tri[1].get(), tri[2].get()}});
-    }
-
-    // Compute triangles connectivity
-    std::multimap<std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*>, int> edge_map_rot;
-
-    for (int it = 0; it < triangles.size(); ++it) {
-        // edges = pairs of vertices indexes
-        std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*> medgeA(triangles[it][0], triangles[it][1]);
-        std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*> medgeB(triangles[it][1], triangles[it][2]);
-        std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*> medgeC(triangles[it][2], triangles[it][0]);
-        // vertex indexes in edges: always in increasing order to avoid ambiguous duplicated edges
-        if (medgeA.first > medgeA.second)
-            medgeA = std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*>(medgeA.second, medgeA.first);
-        if (medgeB.first > medgeB.second)
-            medgeB = std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*>(medgeB.second, medgeB.first);
-        if (medgeC.first > medgeC.second)
-            medgeC = std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*>(medgeC.second, medgeC.first);
-        edge_map_rot.insert({medgeA, it});
-        edge_map_rot.insert({medgeB, it});
-        edge_map_rot.insert({medgeC, it});
-    }
-
-    // Create a map of neighboring triangles, vector of:
-    // [Ti TieA TieB TieC]
-    std::vector<std::array<int, 4>> tri_map_rot;
-    tri_map_rot.resize(triangles.size());
-
-    for (int it = 0; it < triangles.size(); ++it) {
-        tri_map_rot[it][0] = it;
-        tri_map_rot[it][1] = -1;  // default no neighbor
-        tri_map_rot[it][2] = -1;  // default no neighbor
-        tri_map_rot[it][3] = -1;  // default no neighbor
-        // edges = pairs of vertices indexes
-        std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*> medgeA(triangles[it][0], triangles[it][1]);
-        std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*> medgeB(triangles[it][1], triangles[it][2]);
-        std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*> medgeC(triangles[it][2], triangles[it][0]);
-        // vertex indexes in edges: always in increasing order to avoid ambiguous duplicated edges
-        if (medgeA.first > medgeA.second)
-            medgeA = std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*>(medgeA.second, medgeA.first);
-        if (medgeB.first > medgeB.second)
-            medgeB = std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*>(medgeB.second, medgeB.first);
-        if (medgeC.first > medgeC.second)
-            medgeC = std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*>(medgeC.second, medgeC.first);
-        auto retA = edge_map_rot.equal_range(medgeA);
-        for (auto fedge = retA.first; fedge != retA.second; ++fedge) {
-            if (fedge->second != it) {
-                tri_map_rot[it][1] = fedge->second;
-                break;
-            }
-        }
-        auto retB = edge_map_rot.equal_range(medgeB);
-        for (auto fedge = retB.first; fedge != retB.second; ++fedge) {
-            if (fedge->second != it) {
-                tri_map_rot[it][2] = fedge->second;
-                break;
-            }
-        }
-        auto retC = edge_map_rot.equal_range(medgeC);
-        for (auto fedge = retC.first; fedge != retC.second; ++fedge) {
-            if (fedge->second != it) {
-                tri_map_rot[it][3] = fedge->second;
-                break;
-            }
-        }
-    }
-
-    std::map<std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*>, std::pair<int, int>> winged_edges_rot;
-    bool allow_single_wing_rot = true;
-
-    for (auto aedge = edge_map_rot.begin(); aedge != edge_map_rot.end(); ++aedge) {
-        auto ret = edge_map_rot.equal_range(aedge->first);
-        int nt = 0;
-        std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*> wingedge;
-        std::pair<int, int> wingtri;
-        wingtri.first = -1;
-        wingtri.second = -1;
-        for (auto fedge = ret.first; fedge != ret.second; ++fedge) {
-            if (fedge->second == -1)
-                break;
-            wingedge.first = fedge->first.first;
-            wingedge.second = fedge->first.second;
-            if (nt == 0)
-                wingtri.first = fedge->second;
-            if (nt == 1)
-                wingtri.second = fedge->second;
-            ++nt;
-            if (nt == 2)
-                break;
-        }
-        if ((nt == 2) || ((nt == 1) && allow_single_wing_rot)) {
-            winged_edges_rot.insert(std::pair<std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*>, std::pair<int, int>>(
-                wingedge, wingtri));  // ok found winged edge!
-            aedge->second = -1;       // deactivate this way otherwise found again by sister
-        }
-    }
-
-    // Create triangles with collision models
-    std::set<ChNodeFEAxyzrot*> added_vertexes_rot;
-
-    // iterate on triangles
-    for (int it = 0; it < triangles.size(); ++it) {
-        // edges = pairs of vertices indexes
-        std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*> medgeA(triangles[it][0], triangles[it][1]);
-        std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*> medgeB(triangles[it][1], triangles[it][2]);
-        std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*> medgeC(triangles[it][2], triangles[it][0]);
-        // vertex indexes in edges: always in increasing order to avoid ambiguous duplicated edges
-        if (medgeA.first > medgeA.second)
-            medgeA = std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*>(medgeA.second, medgeA.first);
-        if (medgeB.first > medgeB.second)
-            medgeB = std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*>(medgeB.second, medgeB.first);
-        if (medgeC.first > medgeC.second)
-            medgeC = std::pair<ChNodeFEAxyzrot*, ChNodeFEAxyzrot*>(medgeC.second, medgeC.first);
-        auto wingedgeA = winged_edges_rot.find(medgeA);
-        auto wingedgeB = winged_edges_rot.find(medgeB);
-        auto wingedgeC = winged_edges_rot.find(medgeC);
-
-        std::shared_ptr<ChNodeFEAxyzrot> i_wingvertex_A = nullptr;
-        std::shared_ptr<ChNodeFEAxyzrot> i_wingvertex_B = nullptr;
-        std::shared_ptr<ChNodeFEAxyzrot> i_wingvertex_C = nullptr;
-
-        if (tri_map_rot[it][1] != -1) {
-            i_wingvertex_A = triangle_ptrs[tri_map_rot[it][1]][0];
-            if (triangles[tri_map_rot[it][1]][1] != wingedgeA->first.first &&
-                triangles[tri_map_rot[it][1]][1] != wingedgeA->first.second)
-                i_wingvertex_A = triangle_ptrs[tri_map_rot[it][1]][1];
-            if (triangles[tri_map_rot[it][1]][2] != wingedgeA->first.first &&
-                triangles[tri_map_rot[it][1]][2] != wingedgeA->first.second)
-                i_wingvertex_A = triangle_ptrs[tri_map_rot[it][1]][2];
-        }
-
-        if (tri_map_rot[it][2] != -1) {
-            i_wingvertex_B = triangle_ptrs[tri_map_rot[it][2]][0];
-            if (triangles[tri_map_rot[it][2]][1] != wingedgeB->first.first &&
-                triangles[tri_map_rot[it][2]][1] != wingedgeB->first.second)
-                i_wingvertex_B = triangle_ptrs[tri_map_rot[it][2]][1];
-            if (triangles[tri_map_rot[it][2]][2] != wingedgeB->first.first &&
-                triangles[tri_map_rot[it][2]][2] != wingedgeB->first.second)
-                i_wingvertex_B = triangle_ptrs[tri_map_rot[it][2]][2];
-        }
-
-        if (tri_map_rot[it][3] != -1) {
-            i_wingvertex_C = triangle_ptrs[tri_map_rot[it][3]][0];
-            if (triangles[tri_map_rot[it][3]][1] != wingedgeC->first.first &&
-                triangles[tri_map_rot[it][3]][1] != wingedgeC->first.second)
-                i_wingvertex_C = triangle_ptrs[tri_map_rot[it][3]][1];
-            if (triangles[tri_map_rot[it][3]][2] != wingedgeC->first.first &&
-                triangles[tri_map_rot[it][3]][2] != wingedgeC->first.second)
-                i_wingvertex_C = triangle_ptrs[tri_map_rot[it][3]][2];
-        }
-
-        bool owns_node1 = (added_vertexes_rot.find(triangles[it][0]) == added_vertexes_rot.end());
-        bool owns_node2 = (added_vertexes_rot.find(triangles[it][1]) == added_vertexes_rot.end());
-        bool owns_node3 = (added_vertexes_rot.find(triangles[it][2]) == added_vertexes_rot.end());
-
-        bool owns_edge1 = (wingedgeA->second.first != -1);
-        bool owns_edge2 = (wingedgeB->second.first != -1);
-        bool owns_edge3 = (wingedgeC->second.first != -1);
-
-        AddFace(triangle_ptrs[it][0], triangle_ptrs[it][1], triangle_ptrs[it][2],
-                // if no wing vertex (ie. 'free' edge), point to vertex opposite to the edge
-                wingedgeA->second.second != -1 ? i_wingvertex_A : triangle_ptrs[it][2],
-                wingedgeB->second.second != -1 ? i_wingvertex_B : triangle_ptrs[it][0],
-                wingedgeC->second.second != -1 ? i_wingvertex_C : triangle_ptrs[it][1],
-                // are vertices owned by this triangle?
-                owns_node1, owns_node2, owns_node3,
-                // are edges owned by this triangle? (if not, they belong to a neighboring triangle)
-                owns_edge1, owns_edge2, owns_edge3,
-                // triangle thickness
-                sphere_swept);
-
-        // Mark added vertices
-        added_vertexes_rot.insert(triangles[it][0]);
-        added_vertexes_rot.insert(triangles[it][1]);
-        added_vertexes_rot.insert(triangles[it][2]);
-
-        // Mark added edges, setting to -1 the 'ti' id of 1st triangle in winged edge {{vi,vj}{ti,tj}}
-        wingedgeA->second.first = -1;
-        wingedgeB->second.first = -1;
-        wingedgeC->second.first = -1;
-    }
+    BuildContactFacesFromTriplets(triangle_ptrs, [&](std::shared_ptr<ChNodeFEAxyzrot> n1, std::shared_ptr<ChNodeFEAxyzrot> n2, std::shared_ptr<ChNodeFEAxyzrot> n3,
+                                                     std::shared_ptr<ChNodeFEAxyzrot> w1, std::shared_ptr<ChNodeFEAxyzrot> w2, std::shared_ptr<ChNodeFEAxyzrot> w3, bool o1,
+                                                     bool o2, bool o3, bool e1, bool e2, bool e3) { AddFace(n1, n2, n3, w1, w2, w3, o1, o2, o3, e1, e2, e3, sphere_swept); });
 }
 
 #ifdef CHRONO_FEA_MULTIPHYSICS
 
 void ChContactSurfaceMesh::AddFacesFromTripletsXYZfield(const std::vector<NodeTripletXYZfield>& triangle_ptrs, std::shared_ptr<ChFieldDisplacement3D> field, double sphere_swept) {
-    std::vector<std::array<ChNodeFEAfieldXYZ*, 3>> triangles;
-    for (const auto& tri : triangle_ptrs) {
-        triangles.push_back({{tri[0].get(), tri[1].get(), tri[2].get()}});
-    }
-
-    // Compute triangles connectivity
-    std::multimap<std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*>, int> edge_map;
-
-    for (int it = 0; it < triangles.size(); ++it) {
-        // edges = pairs of vertices indexes
-        std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*> medgeA(triangles[it][0], triangles[it][1]);
-        std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*> medgeB(triangles[it][1], triangles[it][2]);
-        std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*> medgeC(triangles[it][2], triangles[it][0]);
-        // vertex indexes in edges: always in increasing order to avoid ambiguous duplicated edges
-        if (medgeA.first > medgeA.second)
-            medgeA = std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*>(medgeA.second, medgeA.first);
-        if (medgeB.first > medgeB.second)
-            medgeB = std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*>(medgeB.second, medgeB.first);
-        if (medgeC.first > medgeC.second)
-            medgeC = std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*>(medgeC.second, medgeC.first);
-        edge_map.insert({medgeA, it});
-        edge_map.insert({medgeB, it});
-        edge_map.insert({medgeC, it});
-    }
-
-    // Create a map of neighboring triangles, vector of:
-    // [Ti TieA TieB TieC]
-    std::vector<std::array<int, 4>> tri_map;
-    tri_map.resize(triangles.size());
-
-    for (int it = 0; it < triangles.size(); ++it) {
-        tri_map[it][0] = it;
-        tri_map[it][1] = -1;  // default no neighbor
-        tri_map[it][2] = -1;  // default no neighbor
-        tri_map[it][3] = -1;  // default no neighbor
-        // edges = pairs of vertices indexes
-        std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*> medgeA(triangles[it][0], triangles[it][1]);
-        std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*> medgeB(triangles[it][1], triangles[it][2]);
-        std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*> medgeC(triangles[it][2], triangles[it][0]);
-        // vertex indexes in edges: always in increasing order to avoid ambiguous duplicated edges
-        if (medgeA.first > medgeA.second)
-            medgeA = std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*>(medgeA.second, medgeA.first);
-        if (medgeB.first > medgeB.second)
-            medgeB = std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*>(medgeB.second, medgeB.first);
-        if (medgeC.first > medgeC.second)
-            medgeC = std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*>(medgeC.second, medgeC.first);
-        auto retA = edge_map.equal_range(medgeA);
-        for (auto fedge = retA.first; fedge != retA.second; ++fedge) {
-            if (fedge->second != it) {
-                tri_map[it][1] = fedge->second;
-                break;
-            }
-        }
-        auto retB = edge_map.equal_range(medgeB);
-        for (auto fedge = retB.first; fedge != retB.second; ++fedge) {
-            if (fedge->second != it) {
-                tri_map[it][2] = fedge->second;
-                break;
-            }
-        }
-        auto retC = edge_map.equal_range(medgeC);
-        for (auto fedge = retC.first; fedge != retC.second; ++fedge) {
-            if (fedge->second != it) {
-                tri_map[it][3] = fedge->second;
-                break;
-            }
-        }
-    }
-
-    std::map<std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*>, std::pair<int, int>> winged_edges;
-    bool allow_single_wing = true;
-
-    for (auto aedge = edge_map.begin(); aedge != edge_map.end(); ++aedge) {
-        auto ret = edge_map.equal_range(aedge->first);
-        int nt = 0;
-        std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*> wingedge;
-        std::pair<int, int> wingtri;
-        wingtri.first = -1;
-        wingtri.second = -1;
-        for (auto fedge = ret.first; fedge != ret.second; ++fedge) {
-            if (fedge->second == -1)
-                break;
-            wingedge.first = fedge->first.first;
-            wingedge.second = fedge->first.second;
-            if (nt == 0)
-                wingtri.first = fedge->second;
-            if (nt == 1)
-                wingtri.second = fedge->second;
-            ++nt;
-            if (nt == 2)
-                break;
-        }
-        if ((nt == 2) || ((nt == 1) && allow_single_wing)) {
-            winged_edges.insert(std::pair<std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*>, std::pair<int, int>>(wingedge, wingtri));  // ok found winged edge!
-            aedge->second = -1;                                                                                               // deactivate this way otherwise found again by sister
-        }
-    }
-
-    // Create triangles with collision models
-    std::set<ChNodeFEAfieldXYZ*> added_vertexes;
-
-    // iterate on triangles
-    for (int it = 0; it < triangles.size(); ++it) {
-        // edges = pairs of vertices indexes
-        std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*> medgeA(triangles[it][0], triangles[it][1]);
-        std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*> medgeB(triangles[it][1], triangles[it][2]);
-        std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*> medgeC(triangles[it][2], triangles[it][0]);
-        // vertex indexes in edges: always in increasing order to avoid ambiguous duplicated edges
-        if (medgeA.first > medgeA.second)
-            medgeA = std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*>(medgeA.second, medgeA.first);
-        if (medgeB.first > medgeB.second)
-            medgeB = std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*>(medgeB.second, medgeB.first);
-        if (medgeC.first > medgeC.second)
-            medgeC = std::pair<ChNodeFEAfieldXYZ*, ChNodeFEAfieldXYZ*>(medgeC.second, medgeC.first);
-        auto wingedgeA = winged_edges.find(medgeA);
-        auto wingedgeB = winged_edges.find(medgeB);
-        auto wingedgeC = winged_edges.find(medgeC);
-
-        std::shared_ptr<ChNodeFEAfieldXYZ> i_wingvertex_A = nullptr;
-        std::shared_ptr<ChNodeFEAfieldXYZ> i_wingvertex_B = nullptr;
-        std::shared_ptr<ChNodeFEAfieldXYZ> i_wingvertex_C = nullptr;
-
-        if (tri_map[it][1] != -1) {
-            i_wingvertex_A = triangle_ptrs[tri_map[it][1]][0];
-            if (triangles[tri_map[it][1]][1] != wingedgeA->first.first && triangles[tri_map[it][1]][1] != wingedgeA->first.second)
-                i_wingvertex_A = triangle_ptrs[tri_map[it][1]][1];
-            if (triangles[tri_map[it][1]][2] != wingedgeA->first.first && triangles[tri_map[it][1]][2] != wingedgeA->first.second)
-                i_wingvertex_A = triangle_ptrs[tri_map[it][1]][2];
-        }
-
-        if (tri_map[it][2] != -1) {
-            i_wingvertex_B = triangle_ptrs[tri_map[it][2]][0];
-            if (triangles[tri_map[it][2]][1] != wingedgeB->first.first && triangles[tri_map[it][2]][1] != wingedgeB->first.second)
-                i_wingvertex_B = triangle_ptrs[tri_map[it][2]][1];
-            if (triangles[tri_map[it][2]][2] != wingedgeB->first.first && triangles[tri_map[it][2]][2] != wingedgeB->first.second)
-                i_wingvertex_B = triangle_ptrs[tri_map[it][2]][2];
-        }
-
-        if (tri_map[it][3] != -1) {
-            i_wingvertex_C = triangle_ptrs[tri_map[it][3]][0];
-            if (triangles[tri_map[it][3]][1] != wingedgeC->first.first && triangles[tri_map[it][3]][1] != wingedgeC->first.second)
-                i_wingvertex_C = triangle_ptrs[tri_map[it][3]][1];
-            if (triangles[tri_map[it][3]][2] != wingedgeC->first.first && triangles[tri_map[it][3]][2] != wingedgeC->first.second)
-                i_wingvertex_C = triangle_ptrs[tri_map[it][3]][2];
-        }
-
-        bool owns_node1 = (added_vertexes.find(triangles[it][0]) == added_vertexes.end());
-        bool owns_node2 = (added_vertexes.find(triangles[it][1]) == added_vertexes.end());
-        bool owns_node3 = (added_vertexes.find(triangles[it][2]) == added_vertexes.end());
-
-        bool owns_edge1 = (wingedgeA->second.first != -1);
-        bool owns_edge2 = (wingedgeB->second.first != -1);
-        bool owns_edge3 = (wingedgeC->second.first != -1);
-
-        AddFace(triangle_ptrs[it][0], triangle_ptrs[it][1], triangle_ptrs[it][2],
-                // if no wing vertex (ie. 'free' edge), point to vertex opposite to the edge
-                wingedgeA->second.second != -1 ? i_wingvertex_A : triangle_ptrs[it][2], wingedgeB->second.second != -1 ? i_wingvertex_B : triangle_ptrs[it][0],
-                wingedgeC->second.second != -1 ? i_wingvertex_C : triangle_ptrs[it][1],
-                field,
-                // are vertices owned by this triangle?
-                owns_node1, owns_node2, owns_node3,
-                // are edges owned by this triangle? (if not, they belong to a neighboring triangle)
-                owns_edge1, owns_edge2, owns_edge3,
-                // triangle thickness
-                sphere_swept);
-
-        // Mark added vertices
-        added_vertexes.insert(triangles[it][0]);
-        added_vertexes.insert(triangles[it][1]);
-        added_vertexes.insert(triangles[it][2]);
-
-        // Mark added edges, setting to -1 the 'ti' id of 1st triangle in winged edge {{vi,vj}{ti,tj}}
-        wingedgeA->second.first = -1;
-        wingedgeB->second.first = -1;
-        wingedgeC->second.first = -1;
-    }
+    BuildContactFacesFromTriplets(
+        triangle_ptrs, [&](std::shared_ptr<ChNodeFEAfieldXYZ> n1, std::shared_ptr<ChNodeFEAfieldXYZ> n2, std::shared_ptr<ChNodeFEAfieldXYZ> n3,
+                           std::shared_ptr<ChNodeFEAfieldXYZ> w1, std::shared_ptr<ChNodeFEAfieldXYZ> w2, std::shared_ptr<ChNodeFEAfieldXYZ> w3, bool o1, bool o2, bool o3, bool e1,
+                           bool e2, bool e3) { AddFace(n1, n2, n3, w1, w2, w3, field, o1, o2, o3, e1, e2, e3, sphere_swept); });
 }
 
 #endif
