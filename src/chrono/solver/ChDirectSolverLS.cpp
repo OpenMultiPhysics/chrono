@@ -171,6 +171,12 @@ double ChDirectSolverLS::Solve(ChSystemDescriptor& sysd) {
 }
 
 bool ChDirectSolverLS::SetupCurrent(bool analyze) {
+    if (m_mat.rows() == 0) {
+        RecordAnalysis(true);
+        m_setup_call++;
+        return true;
+    }
+
     m_timer_setup_assembly.start();
 
     // Allow the matrix to be compressed, if not yet compressed
@@ -217,6 +223,12 @@ double ChDirectSolverLS::SolveCurrent() {
     m_timer_solve_assembly.start();
     m_sol.resize(m_rhs.size());
     m_timer_solve_assembly.stop();
+
+    if (m_mat.rows() == 0) {
+        m_sol.setZero();
+        m_solve_call++;
+        return true;
+    }
 
     // Let the concrete solver compute the solution
     m_timer_solve_solvercall.start();
@@ -308,6 +320,9 @@ void ChDirectSolverLS::ArchiveIn(ChArchiveIn& archive_in) {
 // ---------------------------------------------------------------------------
 
 bool ChSolverSparseLU::FactorizeMatrix(bool analyze) {
+    if (m_mat.rows() == 0)
+        return true;
+
     if (analyze) {
         m_engine.analyzePattern(m_mat);
         // Note: Eigen does not set info after the analyzePattern call -> no possible failure here
@@ -324,6 +339,11 @@ bool ChSolverSparseLU::FactorizeMatrix(bool analyze) {
 }
 
 bool ChSolverSparseLU::SolveSystem() {
+    if (m_mat.rows() == 0) {
+        m_sol.setZero();
+        return true;
+    }
+
     m_sol = m_engine.solve(m_rhs);
     return (m_engine.info() == Eigen::Success);
 }
@@ -348,6 +368,9 @@ void ChSolverSparseLU::PrintErrorMessage() {
 // ---------------------------------------------------------------------------
 
 bool ChSolverSparseQR::FactorizeMatrix(bool analyze) {
+    if (m_mat.rows() == 0)
+        return true;
+
     if (analyze) {
         m_engine.analyzePattern(m_mat);
         // Note: Eigen does not set info after the analyzePattern call -> no possible failure here
@@ -364,6 +387,11 @@ bool ChSolverSparseQR::FactorizeMatrix(bool analyze) {
 }
 
 bool ChSolverSparseQR::SolveSystem() {
+    if (m_mat.rows() == 0) {
+        m_sol.setZero();
+        return true;
+    }
+
     m_sol = m_engine.solve(m_rhs);
     return (m_engine.info() == Eigen::Success);
 }
