@@ -17,9 +17,56 @@
 #include "chrono/core/ChSparsityPatternLearner.h"
 #include "chrono/utils/ChConstants.h"
 
+#include "chrono/solver/ChConstraintTwoGenericBoxed.h"
 #include "chrono/solver/ChSolverADMM.h"
 
 namespace chrono {
+
+namespace {
+
+void SetPenaltyVector(const std::vector<ChConstraint*>& mconstraints, double rho_i, double rho_b, ChVectorDynamic<>& vrho) {
+    vrho.setConstant(rho_i);
+    int s_c = 0;
+    for (unsigned int ic = 0; ic < mconstraints.size(); ic++) {
+        if (mconstraints[ic]->IsActive()) {
+            // Boxed constraints (e.g. ChConstraintTwoGenericBoxed) inherit Mode::LOCK,
+            // but project onto finite multiplier bounds and need the adaptive penalty rho_i
+            // rather than the small bilateral equality shortcut rho_b.
+            if (mconstraints[ic]->GetMode() == ChConstraint::Mode::LOCK && dynamic_cast<const ChConstraintTwoGenericBoxed*>(mconstraints[ic]) == nullptr)
+                vrho(s_c) = rho_b;
+            s_c++;
+        }
+    }
+}
+
+std::vector<int> CollectBoxedIndices(const std::vector<ChConstraint*>& mconstraints) {
+    std::vector<int> boxed_indices;
+    int s_c = 0;
+    for (unsigned int ic = 0; ic < mconstraints.size(); ic++) {
+        if (mconstraints[ic]->IsActive()) {
+            if (dynamic_cast<const ChConstraintTwoGenericBoxed*>(mconstraints[ic]) != nullptr)
+                boxed_indices.push_back(s_c);
+            s_c++;
+        }
+    }
+    return boxed_indices;
+}
+
+void ProjectConstraints(ChSystemDescriptor& sysd, const ChVectorDynamic<>& S, bool precond, const std::vector<int>& boxed_indices, ChVectorDynamic<>& z) {
+    if (!precond || boxed_indices.empty()) {
+        sysd.ConstraintsProject(z);
+        return;
+    }
+
+    // Boxed multiplier bounds [l_min, l_max] are defined in physical units, while z is scaled by 1/S.
+    for (int idx : boxed_indices)
+        z(idx) *= S(idx);
+    sysd.ConstraintsProject(z);
+    for (int idx : boxed_indices)
+        z(idx) /= S(idx);
+}
+
+}  // namespace
 
 // Register into the object factory, to enable run-time dynamic creation and persistence
 CH_FACTORY_REGISTER(ChSolverADMM)
@@ -69,6 +116,13 @@ double ChSolverADMM::_SolveBasic(ChSystemDescriptor& sysd) {
 
     int nc = sysd.CountActiveConstraints();
     int nv = sysd.CountActiveVariables();
+
+    if (nv == 0 && nc == 0) {
+        r_prim = 0;
+        r_dual = 0;
+        m_iterations = 0;
+        return 0;
+    }
 
     ChVectorDynamic<> v(nv);
 
@@ -204,17 +258,8 @@ double ChSolverADMM::_SolveBasic(ChSystemDescriptor& sysd) {
 
     // vrho = ones(nconstr,1)*rho;
     ChVectorDynamic<> vrho(nc);
-    vrho.setConstant(rho_i);
-
-    // vrho(fric==-2) = rho_b;          // special step for bilateral joints
-    int s_c = 0;
-    for (unsigned int ic = 0; ic < mconstraints.size(); ic++) {
-        if (mconstraints[ic]->IsActive()) {
-            if (mconstraints[ic]->GetMode() == ChConstraint::Mode::LOCK)
-                vrho(s_c) = rho_b;
-            s_c++;
-        }
-    }
+    SetPenaltyVector(mconstraints, rho_i, rho_b, vrho);
+    const std::vector<int> boxed_indices = this->precond ? CollectBoxedIndices(mconstraints) : std::vector<int>{};
 
     // FACTORIZATION
     //
@@ -304,7 +349,7 @@ double ChSolverADMM::_SolveBasic(ChSystemDescriptor& sysd) {
 
         //    z = project_orthogonal(l + y. / vrho, fric);
         z = l + y.cwiseQuotient(vrho);
-        sysd.ConstraintsProject(z);
+        ProjectConstraints(sysd, S, this->precond, boxed_indices, z);
 
         // Y
 
@@ -403,16 +448,7 @@ double ChSolverADMM::_SolveBasic(ChSystemDescriptor& sysd) {
                 // Update rho
                 rho_i = rho_i * rhofactor;
 
-                // vrho(fric == -2) = rho_b; //  special step for bilateral joints
-                vrho.setConstant(rho_i);
-                s_c = 0;
-                for (unsigned int ic = 0; ic < mconstraints.size(); ic++) {
-                    if (mconstraints[ic]->IsActive()) {
-                        if (mconstraints[ic]->GetMode() == ChConstraint::Mode::LOCK)
-                            vrho(s_c) = rho_b;
-                        s_c++;
-                    }
-                }
+                SetPenaltyVector(mconstraints, rho_i, rho_b, vrho);
 
                 // UPDATE FACTORIZATION
                 //
@@ -470,6 +506,13 @@ double ChSolverADMM::_SolveFast(ChSystemDescriptor& sysd) {
 
     int nc = sysd.CountActiveConstraints();
     int nv = sysd.CountActiveVariables();
+
+    if (nv == 0 && nc == 0) {
+        r_prim = 0;
+        r_dual = 0;
+        m_iterations = 0;
+        return 0;
+    }
 
     ChVectorDynamic<> v(nv);
 
@@ -603,17 +646,8 @@ double ChSolverADMM::_SolveFast(ChSystemDescriptor& sysd) {
 
     // vrho = ones(nconstr,1)*rho;
     ChVectorDynamic<> vrho(nc);
-    vrho.setConstant(rho_i);
-
-    // vrho(fric==-2) = rho_b;          // special step for bilateral joints
-    int s_c = 0;
-    for (unsigned int ic = 0; ic < mconstraints.size(); ic++) {
-        if (mconstraints[ic]->IsActive()) {
-            if (mconstraints[ic]->GetMode() == ChConstraint::Mode::LOCK)
-                vrho(s_c) = rho_b;
-            s_c++;
-        }
-    }
+    SetPenaltyVector(mconstraints, rho_i, rho_b, vrho);
+    const std::vector<int> boxed_indices = this->precond ? CollectBoxedIndices(mconstraints) : std::vector<int>{};
 
     // FACTORIZATION
     //
@@ -681,7 +715,7 @@ double ChSolverADMM::_SolveFast(ChSystemDescriptor& sysd) {
 
         // z = project_orthogonal( l + y./vrho,  fric);
         z = l + y.cwiseQuotient(vrho);
-        sysd.ConstraintsProject(z);
+        ProjectConstraints(sysd, S, this->precond, boxed_indices, z);
 
         // X   (lambda)
 
@@ -817,16 +851,7 @@ double ChSolverADMM::_SolveFast(ChSystemDescriptor& sysd) {
                 // Update rho
                 rho_i = rho_i * rhofactor;
 
-                // vrho(fric == -2) = rho_b; //  special step for bilateral joints
-                vrho.setConstant(rho_i);
-                s_c = 0;
-                for (unsigned int ic = 0; ic < mconstraints.size(); ic++) {
-                    if (mconstraints[ic]->IsActive()) {
-                        if (mconstraints[ic]->GetMode() == ChConstraint::Mode::LOCK)
-                            vrho(s_c) = rho_b;
-                        s_c++;
-                    }
-                }
+                SetPenaltyVector(mconstraints, rho_i, rho_b, vrho);
 
                 // UPDATE FACTORIZATION
                 //
