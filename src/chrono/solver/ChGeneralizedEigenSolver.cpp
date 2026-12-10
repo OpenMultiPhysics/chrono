@@ -12,6 +12,7 @@
 // Authors: Alessandro Tasora, Dario Mangoni
 // =============================================================================
 
+#include <algorithm>
 #include <iomanip>
 
 #include "chrono/solver/ChGeneralizedEigenSolver.h"
@@ -60,7 +61,7 @@ int ChGeneralizedEigenSolverKrylovSchur::Solve(const ChSparseMatrix& A,  ///< in
                                                int num_modes,
                                                ScalarType sigma) const {
     // The Krylov subspace has at most A.rows() - 1 dimensions, at least one more than the number of eigenvalues computed
-    int m = std::max(2 * num_modes, m_min_subspace_size);
+    int m = std::max(3 * num_modes, m_min_subspace_size);
     if (m > A.rows() - 1)
         m = A.rows() - 1;
     if (num_modes > m - 1)
@@ -88,7 +89,7 @@ int ChGeneralizedEigenSolverKrylovSchur::Solve(const ChSparseMatrix& A,  ///< in
 
     ChKrylovSchurEig eigen_solver;
     eigen_solver.SetMaxIterations(m_max_iterations);
-    eigen_solver.SetTolerance(m_tolerance);
+    eigen_solver.SetTolerance(std::min(m_tolerance * 1e-3, 1e-9));
     bool converged = eigen_solver.Solve(op, v1, num_modes, m, eigvects, eigvals);
     int nconv = eigen_solver.GetNumConverged();
     int niter = eigen_solver.GetNumIterations();
