@@ -61,6 +61,7 @@ if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
     utest_FEA_contact_triangle_barycentric
     utest_FEA_deterministic_iteration
     utest_FEA_hexa8_mean_dilatation
+    utest_FEA_smc_cylinder_mesh
   )
 endif()
 
