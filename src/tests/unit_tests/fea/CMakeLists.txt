@@ -27,6 +27,7 @@ if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
   set(TESTS ${TESTS}
     utest_FEA_domain_deformation
     utest_FEA_multiphysics_elements
+    utest_FEA_hexa8_mean_dilatation
   )
 endif()
 
