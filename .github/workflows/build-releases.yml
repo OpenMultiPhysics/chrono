@@ -23,9 +23,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux-x86_64,   os: ubuntu-24.04, ext: tar.gz }
-          - { name: windows-x86_64, os: windows-2022, ext: zip }
-          - { name: macos-arm64,    os: macos-latest, ext: tar.gz }
+          - { name: linux-x86_64,   os: warp-ubuntu-2404-x64-16x, ext: tar.gz }
+          - { name: windows-x86_64, os: warp-windows-2022-x64-16x, ext: zip }
+          - { name: macos-arm64,    os: warp-macos-15-arm64-12x, ext: tar.gz }
     defaults:
       run:
         shell: bash
@@ -86,7 +86,7 @@ jobs:
 
       - name: Cache vcpkg binaries (Windows)
         if: runner.os == 'Windows'
-        uses: actions/cache@v4
+        uses: WarpBuilds/cache@v2
         with:
           path: ${{ runner.temp }}/vcpkg-cache
           key: vcpkg-${{ matrix.name }}-eigen3-v1
@@ -120,6 +120,11 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.16.0
 
       # ---- Thrust 1.17.2 headers (Chrono::Multicore, OpenMP back end; no CUDA needed) -----------
       # Newer libc++ versions removed the `_VSTD` macro used by this release (see
@@ -240,6 +245,10 @@ jobs:
           # SEA-Stack's mooring module links MoorDyn (GPLv3): keep it out of the SEA-Stack libraries of Chrono::FSI-TDPF
           OPT+=(-DSEASTACK_ENABLE_MOORING=OFF)
 
+          if command -v sccache >/dev/null 2>&1; then
+            OPT+=(-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache)
+          fi
+
           cmake -S . -B build "${OPT[@]}" \
             -DCMAKE_BUILD_TYPE=Release \
             -DCH_SIMD_NATIVE=OFF \
@@ -255,8 +264,11 @@ jobs:
             -DCH_ENABLE_MODULE_PERIDYNAMICS=ON
 
       - name: Build Chrono
+        env:
+          SCCACHE_GHA_ENABLED: "true"
         run: |
           cmake --build build --config Release --parallel
+          if command -v sccache >/dev/null 2>&1; then sccache --show-stats || true; fi
 
       - name: Install Chrono
         run: |
@@ -484,7 +496,7 @@ jobs:
   release:
     name: Publish release packages
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: warp-ubuntu-2404-x64-2x
     # never publish two releases at once (the rolling "latest" / branch releases would race)
     concurrency:
       group: chrono-release
