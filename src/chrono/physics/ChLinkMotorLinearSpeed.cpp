@@ -12,6 +12,9 @@
 // Authors: Alessandro Tasora
 // =============================================================================
 
+#include <cmath>
+#include <limits>
+
 #include "chrono/physics/ChLinkMotorLinearSpeed.h"
 
 namespace chrono {
@@ -31,7 +34,7 @@ ChLinkMotorLinearSpeed::ChLinkMotorLinearSpeed() {
     pos_offset = 0;
 
     aux_dt = 0;  // used for integrating speed, = pos
-    aux_dtdt = 0;
+    aux_dtdt = std::numeric_limits<double>::quiet_NaN();
 
     avoid_position_drift = true;
 }
@@ -103,6 +106,8 @@ void ChLinkMotorLinearSpeed::IntStateScatter(const unsigned int off_x,  // offse
 }
 
 void ChLinkMotorLinearSpeed::IntStateGatherAcceleration(const unsigned int off_a, ChStateDelta& a) {
+    if (std::isnan(aux_dtdt))
+        aux_dtdt = m_func ? m_func->GetVal(GetChTime()) : 0.0;
     a(off_a) = aux_dtdt;
 }
 
@@ -208,6 +213,7 @@ void ChLinkMotorLinearSpeed::ArchiveIn(ChArchiveIn& archive_in) {
     // deserialize all member data:
     archive_in >> CHNVP(pos_offset);
     archive_in >> CHNVP(avoid_position_drift);
+    aux_dtdt = std::numeric_limits<double>::quiet_NaN();
 }
 
 }  // end namespace chrono

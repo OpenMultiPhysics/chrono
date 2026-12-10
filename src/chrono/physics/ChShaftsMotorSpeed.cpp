@@ -12,6 +12,9 @@
 // Authors: Alessandro Tasora
 // =============================================================================
 
+#include <cmath>
+#include <limits>
+
 #include "chrono/physics/ChShaftsMotorSpeed.h"
 
 namespace chrono {
@@ -28,7 +31,7 @@ ChShaftsMotorSpeed::ChShaftsMotorSpeed() : motor_load(0) {
     rot_offset = 0;
 
     aux_dt = 0;  // used for integrating speed, = pos
-    aux_dtdt = 0;
+    aux_dtdt = std::numeric_limits<double>::quiet_NaN();
 
     avoid_drift = true;
 }
@@ -92,6 +95,8 @@ void ChShaftsMotorSpeed::IntStateScatter(const unsigned int off_x,  // offset in
 }
 
 void ChShaftsMotorSpeed::IntStateGatherAcceleration(const unsigned int off_a, ChStateDelta& a) {
+    if (std::isnan(aux_dtdt))
+        aux_dtdt = motor_function ? motor_function->GetVal(GetChTime()) : 0.0;
     a(off_a) = aux_dtdt;
 }
 
@@ -288,6 +293,7 @@ void ChShaftsMotorSpeed::ArchiveIn(ChArchiveIn& archive_in) {
     archive_in >> CHNVP(rot_offset);
     archive_in >> CHNVP(avoid_drift);
     constraint.SetVariables(&shaft1->Variables(), &shaft2->Variables());
+    aux_dtdt = std::numeric_limits<double>::quiet_NaN();
 }
 
 }  // end namespace chrono
