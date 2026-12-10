@@ -28,6 +28,7 @@
 // =============================================================================
 
 #include <cmath>
+#include <limits>
 
 #include "chrono/fea/multiphysics/ChNodeFEAfieldXYZ.h"
 #include "chrono/fea/multiphysics/ChFEModelDeformation.h"
@@ -274,4 +275,29 @@ TEST(FEA_plastic_j2, tangent_finite_differences) {
     double alpha_committed = data->GetAccumulatedPlasticStrain();
     material->ComputeStress(S, StretchFromStrain(2 * E2), nullptr, data, nullptr);
     EXPECT_EQ(data->GetAccumulatedPlasticStrain(), alpha_committed);
+}
+
+TEST(FEA_plastic_j2, extreme_and_nonfinite_trial_state) {
+    auto mat = chrono_types::make_shared<ChMaterial3DStressPlasticJ2>(200e9, 0.3, 250e6);
+    mat->SetSaturationHardening(500e6, 20.0);
+    mat->SetKinematicHardeningModulus(1e9);
+    auto mp_data = mat->CreateMaterialPointData();
+
+    ChStressTensor<> S;
+    ChMatrixNM<double, 6, 6> C;
+
+    // Extreme and non-finite deformation gradients must stay finite and not corrupt committed data
+    ChMatrix33d F_huge = ChMatrix33d::Identity();
+    F_huge(0, 0) = 1e160;
+    mat->ComputeTangentModulus(C, nullptr, F_huge, nullptr, mp_data.get(), nullptr);
+    mat->ComputeStress(S, F_huge, nullptr, mp_data.get(), nullptr);
+    EXPECT_TRUE(C.allFinite());
+    EXPECT_TRUE(S.allFinite());
+
+    ChMatrix33d F_nan = ChMatrix33d::Identity();
+    F_nan(0, 0) = std::numeric_limits<double>::quiet_NaN();
+    mat->ComputeTangentModulus(C, nullptr, F_nan, nullptr, mp_data.get(), nullptr);
+    mat->ComputeStress(S, F_nan, nullptr, mp_data.get(), nullptr);
+    EXPECT_TRUE(C.allFinite());
+    EXPECT_TRUE(S.allFinite());
 }
