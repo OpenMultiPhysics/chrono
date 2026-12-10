@@ -299,7 +299,9 @@ void ChLinkMateGeneric::InjectKRMMatrices(ChSystemDescriptor& descriptor) {
     if (!this->IsActive())
         return;
 
-    if (this->Kmatr)
+    // ChLinkMateOrthogonal updates m_frame1 and m_frame2 with body orientations;
+    // the fixed-frame tangent stiffness in ChLinkMateGeneric is inconsistent for it.
+    if (this->Kmatr && dynamic_cast<const ChLinkMateOrthogonal*>(this) == nullptr)
         descriptor.InsertKRMBlock(Kmatr.get());
 }
 
@@ -308,6 +310,10 @@ void ChLinkMateGeneric::LoadKRMMatrices(double Kfactor, double Rfactor, double M
         return;
 
     if (this->Kmatr) {
+        if (dynamic_cast<const ChLinkMateOrthogonal*>(this) != nullptr) {
+            this->Kmatr->GetMatrix().setZero();
+            return;
+        }
         ChMatrix33<> R_B1_W = m_body1->GetRotMat();
         ChMatrix33<> R_B2_W = m_body2->GetRotMat();
         // ChMatrix33<> R_F1_B1 = frame1.GetRotMat();
