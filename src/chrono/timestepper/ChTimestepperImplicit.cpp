@@ -1088,8 +1088,8 @@ CH_UPCASTING(ChTimestepperNewmark, ChTimestepperImplicit)
 
 ChTimestepperNewmark::ChTimestepperNewmark(ChIntegrableIIorder* intgr)
     : ChTimestepperIIorder(intgr), ChTimestepperImplicit() {
-    // Default method parameters with some damping that also work with DAE constraints
-    SetGammaBeta(0.6, 0.3);
+    // Default method parameters with numerical damping (beta > (gamma + 0.5)^2 / 4 > gamma / 2) for DAE constraints
+    SetGammaBeta(0.6, 0.32);
 }
 
 void ChTimestepperNewmark::SetGammaBeta(double gamma_val, double beta_val) {
