@@ -3,6 +3,7 @@ SET(TESTS
     utest_CH_double_pend
     utest_CH_shafts
     utest_CH_shafts_clutch
+    utest_CH_admm_boxed_clutch
     utest_CH_compute_contact
     utest_CH_contact_point_speed
     utest_CH_assembly
