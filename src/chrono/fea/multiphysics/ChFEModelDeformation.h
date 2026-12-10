@@ -15,7 +15,11 @@
 #ifndef CHFEMODELDEFORMATION_H
 #define CHFEMODELDEFORMATION_H
 
+#include <cmath>
+#include <vector>
+
 #include "chrono/fea/multiphysics/ChFEModel.h"
+#include "chrono/fea/multiphysics/ChFieldElementHexahedron8.h"
 #include "chrono/fea/multiphysics/ChMaterial3DStressStVenant.h"
 #include "chrono/fea/multiphysics/ChVisualDataExtractor.h"
 #include "chrono/fea/ChLoaderGravity.h"
@@ -79,6 +83,28 @@ public:
     std::shared_ptr<ChMaterial3DStress>  material;
 
     // INTERFACES
+
+    /// Computes the internal loads Fi for a given finite element.
+    /// Uses Simo-Taylor / F-bar mean-dilatation (Q1P0) for ChFieldElementHexahedron8 when enabled
+    /// (with multi-point quadrature) to avoid volumetric locking in near-incompressible regimes.
+    virtual void ElementComputeInternalLoads(std::shared_ptr<ChFieldElement> melement, DataPerElement& data, ChVectorDynamic<>& Fi) override {
+        if (mean_dilatation && melement->GetNumMaterialPoints() > 1 && dynamic_cast<const ChFieldElementHexahedron8*>(melement.get())) {
+            ElementComputeInternalLoadsMeanDilatation(melement, data, Fi);
+            return;
+        }
+        this->Base::ElementComputeInternalLoads(melement, data, Fi);
+    }
+
+    /// Computes tangent matrix H = Mfactor*M + Rfactor*R + Kfactor*K for a given finite element.
+    /// Uses the symmetric consistent F-bar tangent for ChFieldElementHexahedron8 when mean-dilatation is enabled.
+    virtual void ElementComputeKRMmatrices(std::shared_ptr<ChFieldElement> melement, DataPerElement& data, ChMatrixRef H, double Kfactor, double Rfactor = 0, double Mfactor = 0)
+        override {
+        if (mean_dilatation && (Kfactor != 0 || Rfactor != 0) && melement->GetNumMaterialPoints() > 1 && dynamic_cast<const ChFieldElementHexahedron8*>(melement.get())) {
+            ElementComputeKRMmatricesMeanDilatation(melement, data, H, Kfactor, Rfactor, Mfactor);
+            return;
+        }
+        this->Base::ElementComputeKRMmatrices(melement, data, H, Kfactor, Rfactor, Mfactor);
+    }
 
     /// Computes the internal loads Fi for one quadrature point, except quadrature weighting, 
     /// and *ADD* the s-scaled result to Fi vector.
@@ -346,6 +372,15 @@ public:
     /// Tell if this model uses a lumped (diagonal) mass matrix.
     bool UsingLumpedMass() const { return lumped_mass; }
 
+    /// Enable Simo-Taylor / F-bar mean-dilatation formulation for ChFieldElementHexahedron8 (default: true).
+    /// Replaces local dilatation J with the element-averaged dilatation J_bar = (1/V0) * int J dV0
+    /// via F_bar = (J_bar / J)^(1/3) * F, eliminating volumetric locking and pressure checkerboarding in
+    /// near-incompressible elasticity and elastoplasticity while preserving a symmetric consistent tangent.
+    void SetMeanDilatation(bool enable) { mean_dilatation = enable; }
+
+    /// Tell if this model uses mean-dilatation (F-bar) for ChFieldElementHexahedron8.
+    bool UsingMeanDilatation() const { return mean_dilatation; }
+
     //
     // EXTRACTORS for drawing stuff in postprocessors/visualization:
     //
@@ -427,6 +462,242 @@ public:
     }
 
 protected:
+  struct MeanDilatationPoint {
+      double s;
+      double J;
+      double alpha2;
+      ChRowVectorDynamic<> N;
+      ChMatrixDynamic<> dNdX;
+      ChMatrix33d F;
+      ChMatrix33d F_bar;
+      ChMatrix33d C_bar;
+      ChMatrix33d l_q;
+      ChMatrix33d l_bar;
+      ChMatrixDynamic<> m_q;
+      ChVectorDynamic<> h_q;
+      ChVectorDynamic<> u_q;
+      ChMatrixDynamic<> B_q;
+      ChMatrixDynamic<> B_bar;
+  };
+
+  void ComputeMeanDilatationKinematics(std::shared_ptr<ChFieldElement> melement,
+                                       DataPerElement& data,
+                                       bool need_vel_grad,
+                                       bool need_mass_N,
+                                       std::vector<MeanDilatationPoint>& pts,
+                                       double& V0,
+                                       double& J_bar,
+                                       ChVectorDynamic<>& h_bar) {
+      const int quadorder = melement->GetQuadratureOrder();
+      const int numpoints = melement->GetNumMaterialPoints();
+      const int num_nodes = static_cast<int>(melement->GetNumNodes());
+      const int numelcoords = 3 * num_nodes;
+
+      ChMatrixDynamic<> x_hh(3, num_nodes);
+      this->GetFieldPackedStateBlock(melement, data, x_hh, 0);
+
+      ChMatrixDynamic<> dot_x_hh;
+      if (need_vel_grad) {
+          dot_x_hh.resize(3, num_nodes);
+          this->GetFieldPackedStateBlockDt(melement, data, dot_x_hh, 0);
+      }
+
+      pts.resize(numpoints);
+      V0 = 0.0;
+      double V_def = 0.0;
+      double V_dot = 0.0;
+      h_bar.setZero(numelcoords);
+
+      ChMatrixDynamic<> dNde;
+      ChMatrix33d J_X_inv;
+      ChVector3d eta;
+      double weight = 0.0;
+
+      for (int q = 0; q < numpoints; ++q) {
+          MeanDilatationPoint& pt = pts[q];
+          melement->GetMaterialPointWeight(quadorder, q, weight, eta);
+          melement->ComputedNde(eta, dNde);
+          double det_J_X = melement->ComputeJinv(eta, J_X_inv);
+          pt.s = weight * det_J_X;
+          pt.dNdX = J_X_inv.transpose() * dNde;
+          if (need_mass_N)
+              melement->ComputeN(eta, pt.N);
+
+          ChMatrix33d J_x = x_hh * dNde.transpose();
+          pt.F = J_x * J_X_inv;
+          pt.J = pt.F.determinant();
+
+          pt.h_q.resize(numelcoords);
+          if (std::isfinite(pt.J) && std::abs(pt.J) > 1e-12 && pt.F.allFinite()) {
+              ChMatrix33d F_inv_T = pt.F.inverse().transpose();
+              pt.m_q = F_inv_T * pt.dNdX;
+              for (int a = 0; a < num_nodes; ++a)
+                  pt.h_q.segment<3>(3 * a) = pt.J * pt.m_q.col(a);
+
+              if (need_vel_grad) {
+                  if (dot_x_hh.allFinite()) {
+                      pt.l_q = dot_x_hh * dNde.transpose() * J_x.inverse();
+                      V_dot += pt.s * pt.J * pt.l_q.trace();
+                  } else {
+                      pt.l_q.setZero();
+                  }
+              }
+          } else {
+              if (!pt.F.allFinite())
+                  pt.F.setIdentity();
+              if (!std::isfinite(pt.J))
+                  pt.J = 0.0;
+              pt.m_q.setZero(3, num_nodes);
+              pt.h_q.setZero();
+              if (need_vel_grad)
+                  pt.l_q.setZero();
+          }
+
+          V0 += pt.s;
+          V_def += pt.s * pt.J;
+          h_bar += pt.s * pt.h_q;
+      }
+
+      J_bar = V0 > 0.0 ? (V_def / V0) : 1.0;
+      if (V0 > 0.0)
+          h_bar /= V0;
+      else
+          h_bar.setZero();
+      const bool valid_J_bar = std::isfinite(J_bar) && J_bar > 1e-12;
+      const double l_vol_bar = (need_vel_grad && valid_J_bar && std::abs(V_def) > 1e-12 * V0) ? (V_dot / V_def) : 0.0;
+
+      for (int q = 0; q < numpoints; ++q) {
+          MeanDilatationPoint& pt = pts[q];
+          const bool valid_J = valid_J_bar && std::isfinite(pt.J) && pt.J > 1e-12;
+          const double alpha = valid_J ? std::cbrt(J_bar / pt.J) : 1.0;
+          pt.alpha2 = alpha * alpha;
+          pt.F_bar = alpha * pt.F;
+
+          if (need_vel_grad) {
+              pt.l_bar = pt.l_q + ((l_vol_bar - pt.l_q.trace()) / 3.0) * ChMatrix33d::Identity();
+          }
+
+          pt.B_q.resize(6, numelcoords);
+          ChFEModelDeformation::ComputeB(pt.B_q, pt.dNdX, pt.F);
+          if (valid_J)
+              pt.u_q = h_bar / J_bar - pt.h_q / pt.J;
+          else
+              pt.u_q.setZero(numelcoords);
+
+          pt.C_bar = pt.F_bar.transpose() * pt.F_bar;
+          ChStrainEngTensor<> C_bar_voigt;
+          C_bar_voigt.ConvertFromMatrix(pt.C_bar);
+          pt.B_bar = pt.alpha2 * pt.B_q + (1.0 / 3.0) * (C_bar_voigt * pt.u_q.transpose());
+      }
+  }
+
+  void ElementComputeInternalLoadsMeanDilatation(std::shared_ptr<ChFieldElement> melement, DataPerElement& data, ChVectorDynamic<>& Fi) {
+      const int numpoints = melement->GetNumMaterialPoints();
+      const int numelcoords = this->GetNumPerNodeCoordsVelLevel() * melement->GetNumNodes();
+      Fi.setZero(numelcoords);
+
+      const bool need_vel_grad = material->IsSpatialVelocityGradientNeeded();
+      std::vector<MeanDilatationPoint> pts;
+      double V0 = 0.0;
+      double J_bar = 1.0;
+      ChVectorDynamic<> h_bar;
+      ComputeMeanDilatationKinematics(melement, data, need_vel_grad, false, pts, V0, J_bar, h_bar);
+
+      for (int q = 0; q < numpoints; ++q) {
+          ChStressTensor<> S_bar;
+          material->ComputeStress(S_bar, pts[q].F_bar, need_vel_grad ? &pts[q].l_bar : nullptr, data.matpoints_data.size() ? data.matpoints_data[q].get() : nullptr,
+                                  &data.element_data);
+
+          Fi += -(pts[q].B_bar.transpose() * S_bar) * pts[q].s;
+
+          data.matpoints_data_aux[q].F = pts[q].F_bar;
+          data.matpoints_data_aux[q].S_pk2 = S_bar;
+      }
+  }
+
+  void ElementComputeKRMmatricesMeanDilatation(std::shared_ptr<ChFieldElement> melement, DataPerElement& data, ChMatrixRef H, double Kfactor, double Rfactor, double Mfactor) {
+      const int numpoints = melement->GetNumMaterialPoints();
+      const int num_nodes = static_cast<int>(melement->GetNumNodes());
+      const int numelcoords = 3 * num_nodes;
+      H.setZero();
+
+      const bool need_vel_grad = material->IsSpatialVelocityGradientNeeded();
+      std::vector<MeanDilatationPoint> pts;
+      double V0 = 0.0;
+      double J_bar = 1.0;
+      ChVectorDynamic<> h_bar;
+      ComputeMeanDilatationKinematics(melement, data, need_vel_grad, Mfactor != 0, pts, V0, J_bar, h_bar);
+
+      double Lambda = 0.0;
+      ChMatrix66<double> C_bar;
+      ChMatrix66<double> D_bar;
+      ChMatrix66<double>* a_D = (Rfactor || need_vel_grad) ? &D_bar : nullptr;
+
+      for (int q = 0; q < numpoints; ++q) {
+          MeanDilatationPoint& pt = pts[q];
+          ChFieldData* mp_data = data.matpoints_data.size() ? data.matpoints_data[q].get() : nullptr;
+          ChMatrix33d* a_l = need_vel_grad ? &pt.l_bar : nullptr;
+
+          this->material->ComputeTangentModulus(C_bar, a_D, pt.F_bar, a_l, mp_data, &data.element_data);
+
+          if (Kfactor) {
+              H += (Kfactor * pt.s) * (pt.B_bar.transpose() * C_bar * pt.B_bar);
+
+              ChStressTensor<> S_bar;
+              material->ComputeStress(S_bar, pt.F_bar, a_l, mp_data, &data.element_data);
+              ChMatrix33d S_mat;
+              S_bar.ConvertToMatrix(S_mat);
+
+              ChMatrixDynamic<> G = pt.dNdX.transpose() * S_mat * pt.dNdX;
+              for (int i = 0; i < G.rows(); i++)
+                  for (int j = 0; j < G.cols(); j++)
+                      for (int k = 0; k < 3; k++)
+                          H(3 * i + k, 3 * j + k) += Kfactor * pt.s * pt.alpha2 * G(i, j);
+
+              const double lambda_q = (1.0 / 3.0) * pt.C_bar.cwiseProduct(S_mat).sum();
+              Lambda += pt.s * lambda_q;
+
+              ChVectorDynamic<> b_S = pt.B_q.transpose() * S_bar;
+              H += (Kfactor * pt.s) * ((2.0 / 3.0) * pt.alpha2 * (b_S * pt.u_q.transpose() + pt.u_q * b_S.transpose()) + (2.0 / 3.0) * lambda_q * (pt.u_q * pt.u_q.transpose()));
+
+              for (int a = 0; a < num_nodes; ++a)
+                  for (int b = 0; b < num_nodes; ++b)
+                      H.block<3, 3>(3 * a, 3 * b) += (Kfactor * pt.s * lambda_q) * (pt.m_q.col(b) * pt.m_q.col(a).transpose());
+          }
+
+          if (Rfactor) {
+              H += (Rfactor * pt.s) * (pt.B_bar.transpose() * D_bar * pt.B_bar);
+          }
+
+          if (Mfactor) {
+              double scalar_factor = Mfactor * pt.s * this->material->GetDensity();
+              for (int i = 0; i < pt.N.cols(); i++) {
+                  for (int j = 0; j < pt.N.cols(); j++) {
+                      double scalar_entry = scalar_factor * pt.N(i) * pt.N(j);
+                      int row_start = i * 3;
+                      int col_start = (lumped_mass ? i : j) * 3;
+                      H(row_start, col_start) += scalar_entry;
+                      H(row_start + 1, col_start + 1) += scalar_entry;
+                      H(row_start + 2, col_start + 2) += scalar_entry;
+                  }
+              }
+          }
+      }
+
+      if (Kfactor && std::isfinite(J_bar) && J_bar > 1e-12 && std::isfinite(Lambda)) {
+          ChMatrixDynamic<> H_bar(numelcoords, numelcoords);
+          H_bar.setZero();
+          for (int q = 0; q < numpoints; ++q) {
+              const double wJ = pts[q].s * pts[q].J / V0;
+              for (int a = 0; a < num_nodes; ++a) {
+                  for (int b = 0; b < num_nodes; ++b) {
+                      H_bar.block<3, 3>(3 * a, 3 * b) += wJ * (pts[q].m_q.col(a) * pts[q].m_q.col(b).transpose() - pts[q].m_q.col(b) * pts[q].m_q.col(a).transpose());
+                  }
+              }
+          }
+          H += (Kfactor * Lambda) * (H_bar / J_bar - (h_bar * h_bar.transpose()) / (J_bar * J_bar));
+      }
+  }
 
     /// Get the material of the model.
     virtual std::shared_ptr<ChMaterial> GetMaterial() override {
@@ -437,6 +708,7 @@ protected:
     int num_points_gravity;
     ChVector3d gravity_G_acceleration;
     bool lumped_mass = false;
+    bool mean_dilatation = true;
 };
 
 
