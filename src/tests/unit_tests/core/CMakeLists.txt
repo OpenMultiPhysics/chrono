@@ -17,6 +17,7 @@ SET(TESTS
     utest_CH_default_vismat_firstaccess
     utest_CH_output_directory
     utest_CH_openmp
+    utest_CH_direct_solver_empty
 )
 
 # The eigensolver and timestepper predictor tests build their models with FEA beams
