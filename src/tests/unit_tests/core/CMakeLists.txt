@@ -23,6 +23,7 @@ SET(TESTS
     utest_CH_newmark_default_beta
     utest_CH_implicit_solver_failure
     utest_CH_modal_damped_scaling
+    utest_CH_leapfrog
 )
 
 # The eigensolver and timestepper predictor tests build their models with FEA beams
