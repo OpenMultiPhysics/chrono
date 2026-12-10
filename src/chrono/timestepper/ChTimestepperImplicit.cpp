@@ -179,7 +179,7 @@ void ChTimestepperImplicit::OnAdvance(double dt) {
         Ds_nrm_hist.fill(0.0);
         Dl_nrm_hist.fill(0.0);
         bool converged = false;
-        jacobian_is_current = num_step_setups > num_setups_before;  // set up for the prediction
+        jacobian_is_current = (num_step_setups > num_setups_before) && !call_setup;  // set up for the prediction
 
         unsigned int iteration;
         for (iteration = 0; iteration < max_iters; iteration++) {
@@ -465,21 +465,24 @@ void ChTimestepperImplicit::PredictVelocity(ChIntegrableIIorder* integrable,
     ChStateDelta Dv(v.size(), integrable);
     Dv.setZero(v.size(), integrable);
     Dl_pred = ChVectorDynamic<>::Zero(nc);
-    integrable->StateSolveCorrection(       //
-        Dv, Dl_pred, R, Qc_pred,            //
-        ca, cv, cx,                         // factors for M, dF/dv, dF/dx
-        x_guess, v_guess, T,                // not used here (scatter = false)
-        false,                              // do not scatter
-        UpdateFlags::UPDATE_ALL_NO_VISUAL,  // no need for full update, since no scatter
-        call_setup,                         // set up the matrix if requested
-        call_analyze                        // analyze sparsity if requested
+    bool success = integrable->StateSolveCorrection(  //
+        Dv, Dl_pred, R, Qc_pred,                      //
+        ca, cv, cx,                                   // factors for M, dF/dv, dF/dx
+        x_guess, v_guess, T,                          // not used here (scatter = false)
+        false,                                        // do not scatter
+        UpdateFlags::UPDATE_ALL_NO_VISUAL,            // no need for full update, since no scatter
+        call_setup,                                   // set up the matrix if requested
+        call_analyze                                  // analyze sparsity if requested
     );
     if (call_setup) {
-        call_setup = false;
-        call_analyze = false;
+        if (success) {
+            call_setup = false;
+            call_analyze = false;
+        }
         num_step_setups++;
     }
-    num_step_solves++;
+    if (success)
+        num_step_solves++;
 
     v_new = v_guess + Dv;
 }
@@ -561,21 +564,24 @@ void ChTimestepperEulerImplicit::OnAdvance(double dt) {
             break;
         }
 
-        integrable->StateSolveCorrection(       //
-            Ds, Dl, R, Qc,                      //
-            1.0,                                // factor for M
-            -dt,                                // factor for dF/dv
-            -dt * dt,                           // factor for dF/dx
-            Xnew, Vnew, T + dt,                 // not used here (scatter = false)
-            false,                              // do not scatter update to Xnew Vnew T+dt before computing correction
-            UpdateFlags::UPDATE_ALL_NO_VISUAL,  // no need for full update, since no scatter
-            true,                               // always call the solver's Setup
-            call_analyze                        // if true, call the solver's Setup analyze phase
+        bool solved = integrable->StateSolveCorrection(  //
+            Ds, Dl, R, Qc,                               //
+            1.0,                                         // factor for M
+            -dt,                                         // factor for dF/dv
+            -dt * dt,                                    // factor for dF/dx
+            Xnew, Vnew, T + dt,                          // not used here (scatter = false)
+            false,                                       // do not scatter update to Xnew Vnew T+dt before computing correction
+            UpdateFlags::UPDATE_ALL_NO_VISUAL,           // no need for full update, since no scatter
+            true,                                        // always call the solver's Setup
+            call_analyze                                 // if true, call the solver's Setup analyze phase
         );
-        call_analyze = false;
 
         num_step_iters++;
         num_step_setups++;
+        if (!solved)
+            break;
+
+        call_analyze = false;
         num_step_solves++;
 
         Dl *= (1.0 / dt);  // Note it is not -(1.0/dt) because we assume StateSolveCorrection already flips sign of Dl
@@ -661,22 +667,26 @@ void ChTimestepperEulerImplicitLinearized::OnAdvance(double dt) {
                                  Qc_clamping);  // Qc = C/dt  (sign will be flipped later in StateSolveCorrection) (for vel constr. Qc = C)
     integrable->LoadConstraint_Ct(Qc, 1.0, dt); // Qc += Ct  (sign will be flipped later in StateSolveCorrection) (for vel constr. Qc += Ct*h)
 
-    integrable->StateSolveCorrection(       //
-        V, L, R, Qc,                        //
-        1.0,                                // factor for  M
-        -dt,                                // factor for  dF/dv
-        -dt * dt,                           // factor for  dF/dx
-        X, V, T + dt,                       // not needed
-        false,                              // do not scatter update to Xnew Vnew T+dt before computing correction
-        UpdateFlags::UPDATE_ALL_NO_VISUAL,  // no need for full update, since no scatter
-        true,                               // always call the solver's Setup
-        call_analyze                        // if true, call the solver's Setup analyze phase
+    bool solved = integrable->StateSolveCorrection(  //
+        V, L, R, Qc,                                 //
+        1.0,                                         // factor for  M
+        -dt,                                         // factor for  dF/dv
+        -dt * dt,                                    // factor for  dF/dx
+        X, V, T + dt,                                // not needed
+        false,                                       // do not scatter update to Xnew Vnew T+dt before computing correction
+        UpdateFlags::UPDATE_ALL_NO_VISUAL,           // no need for full update, since no scatter
+        true,                                        // always call the solver's Setup
+        call_analyze                                 // if true, call the solver's Setup analyze phase
     );
-    call_analyze = false;
 
     num_step_iters++;
     num_step_setups++;
-    num_step_solves++;
+    if (solved) {
+        call_analyze = false;
+        num_step_solves++;
+    } else {
+        ProcessTerminatedSolve("linear solver setup failed");
+    }
 
     L *= (1.0 / dt);  // Note it is not -(1.0/dt) because we assume StateSolveCorrection already flips sign of Dl
 
@@ -742,22 +752,26 @@ void ChTimestepperEulerImplicitProjected::OnAdvance(double dt) {
     integrable->LoadConstraint_C(Qc, 1.0 / dt, 1.0, Qc_do_clamp, 0);  // Qc = C/dt  ...may be avoided...
     integrable->LoadConstraint_Ct(Qc, 1.0, dt);  // Qc += Ct    (sign will be flipped later by StateSolveCorrection)
 
-    integrable->StateSolveCorrection(       //
-        V, L, R, Qc,                        //
-        1.0,                                // factor for M
-        -dt,                                // factor for dF/dv
-        -dt * dt,                           // factor for dF/dx
-        X, V, T + dt,                       // not needed
-        false,                              // do not scatter update to Xnew Vnew T+dt before computing correction
-        UpdateFlags::UPDATE_ALL_NO_VISUAL,  // no need for full update, since no scatter
-        true,                               // always call the solver's Setup
-        call_analyze                        // if true, call the solver's Setup analyze phase
+    bool solved_vel = integrable->StateSolveCorrection(  //
+        V, L, R, Qc,                                     //
+        1.0,                                             // factor for M
+        -dt,                                             // factor for dF/dv
+        -dt * dt,                                        // factor for dF/dx
+        X, V, T + dt,                                    // not needed
+        false,                                           // do not scatter update to Xnew Vnew T+dt before computing correction
+        UpdateFlags::UPDATE_ALL_NO_VISUAL,               // no need for full update, since no scatter
+        true,                                            // always call the solver's Setup
+        call_analyze                                     // if true, call the solver's Setup analyze phase
     );
-    call_analyze = false;
 
     num_step_iters++;
     num_step_setups++;
-    num_step_solves++;
+    if (solved_vel) {
+        call_analyze = false;
+        num_step_solves++;
+    } else {
+        ProcessTerminatedSolve("linear solver setup failed");
+    }
 
     L *= (1.0 / dt);  // Note it is not -(1.0/dt) because we assume StateSolveCorrection already flips sign of Dl
 
@@ -784,20 +798,24 @@ void ChTimestepperEulerImplicitProjected::OnAdvance(double dt) {
 
     integrable->LoadConstraint_C(Qc, 1.0, 0.0, false, 0);
 
-    integrable->StateSolveCorrection(       //
-        Vold, L, R, Qc,                     //
-        1.0,                                // factor for M
-        0,                                  // factor for dF/dv
-        0,                                  // factor for dF/dx
-        X, V, T,                            // not needed
-        false,                              // do not scatter update to Xnew Vnew T+dt before computing correction
-        UpdateFlags::UPDATE_ALL_NO_VISUAL,  // no need for full update, since no scatter
-        true,                               // always call the solver's Setup
-        call_analyze                        // if true, call the solver's Setup analyze phase
+    bool solved_pos = integrable->StateSolveCorrection(  //
+        Vold, L, R, Qc,                                  //
+        1.0,                                             // factor for M
+        0,                                               // factor for dF/dv
+        0,                                               // factor for dF/dx
+        X, V, T,                                         // not needed
+        false,                                           // do not scatter update to Xnew Vnew T+dt before computing correction
+        UpdateFlags::UPDATE_ALL_NO_VISUAL,               // no need for full update, since no scatter
+        true,                                            // always call the solver's Setup
+        call_analyze                                     // if true, call the solver's Setup analyze phase
     );
 
     num_step_setups++;
-    num_step_solves++;
+    if (solved_pos) {
+        num_step_solves++;
+    } else {
+        ProcessTerminatedSolve("linear solver setup failed");
+    }
 
     X += Vold;  // here we used 'Vold' as 'dpos' to recycle Vold and avoid allocating a new vector dpos
 
@@ -895,21 +913,24 @@ void ChTimestepperTrapezoidal::OnAdvance(double dt) {
             break;
         }
 
-        integrable->StateSolveCorrection(       //
-            Ds, Dl, R, Qc,                      //
-            1.0,                                // factor for M
-            -dt * 0.5,                          // factor for dF/dv
-            -dt * dt * 0.25,                    // factor for dF/dx
-            Xnew, Vnew, T + dt,                 // not used here (scatter = false)
-            false,                              // do not scatter update to Xnew Vnew T+dt before computing correction
-            UpdateFlags::UPDATE_ALL_NO_VISUAL,  // no need for full update, since no scatter
-            true,                               // always call the solver's Setup
-            call_analyze                        // if true, call the solver's Setup analyze phase
+        bool solved = integrable->StateSolveCorrection(  //
+            Ds, Dl, R, Qc,                               //
+            1.0,                                         // factor for M
+            -dt * 0.5,                                   // factor for dF/dv
+            -dt * dt * 0.25,                             // factor for dF/dx
+            Xnew, Vnew, T + dt,                          // not used here (scatter = false)
+            false,                                       // do not scatter update to Xnew Vnew T+dt before computing correction
+            UpdateFlags::UPDATE_ALL_NO_VISUAL,           // no need for full update, since no scatter
+            true,                                        // always call the solver's Setup
+            call_analyze                                 // if true, call the solver's Setup analyze phase
         );
-        call_analyze = false;
 
         num_step_iters++;
         num_step_setups++;
+        if (!solved)
+            break;
+
+        call_analyze = false;
         num_step_solves++;
 
         Dl *= (2.0 / dt);  // Note it is not -(2.0/dt) because we assume StateSolveCorrection already flips sign of Dl
@@ -1000,22 +1021,27 @@ void ChTimestepperTrapezoidalLinearized::OnAdvance(double dt) {
     integrable->LoadConstraint_C(Qc, 1.0 / dt, 1.0, Qc_do_clamp,
                                  Qc_clamping);  // Qc= C/dt  (sign will be flipped later in StateSolveCorrection)
 
-    integrable->StateSolveCorrection(       //
-        Ds, Dl, R, Qc,                      //
-        1.0,                                // factor for M
-        -dt * 0.5,                          // factor for dF/dv
-        -dt * dt * 0.25,                    // factor for dF/dx
-        Xnew, Vnew, T + dt,                 // not used here (scatter = false)
-        false,                              // do not scatter update to Xnew Vnew T+dt before computing correction
-        UpdateFlags::UPDATE_ALL_NO_VISUAL,  // no need for full update, since no scatter
-        true,                               // always call the solver's Setup
-        call_analyze                        // if true, call the solver's Setup analyze phase
+    bool solved = integrable->StateSolveCorrection(  //
+        Ds, Dl, R, Qc,                               //
+        1.0,                                         // factor for M
+        -dt * 0.5,                                   // factor for dF/dv
+        -dt * dt * 0.25,                             // factor for dF/dx
+        Xnew, Vnew, T + dt,                          // not used here (scatter = false)
+        false,                                       // do not scatter update to Xnew Vnew T+dt before computing correction
+        UpdateFlags::UPDATE_ALL_NO_VISUAL,           // no need for full update, since no scatter
+        true,                                        // always call the solver's Setup
+        call_analyze                                 // if true, call the solver's Setup analyze phase
     );
-    call_analyze = false;
 
     num_step_iters = 1;
     num_step_setups = 1;
-    num_step_solves = 1;
+    if (solved) {
+        call_analyze = false;
+        num_step_solves = 1;
+    } else {
+        num_step_solves = 0;
+        ProcessTerminatedSolve("linear solver setup failed");
+    }
 
     Dl *= (2 / dt);  // not -(2/dt) because StateSolveCorrection already flips sign of Dl
 
@@ -1116,7 +1142,7 @@ void ChTimestepperNewmark::OnAdvance(double dt) {
     // [ M - dt*gamma*dF/dv - dt^2*beta*dF/dx    Cq' ] [ Ds   ] = [ -M*(a_new) + f_new + Cq*l_new ]
     // [ Cq                                      0   ] [ -Dl  ] = [ -1/(beta*dt^2)*C              ]
     //
-    call_setup = (jacobian_update_method == JacobianUpdate::EVERY_ITERATION);
+    call_setup = call_setup || (jacobian_update_method == JacobianUpdate::EVERY_ITERATION);
 
     bool converged = false;
     unsigned int iteration;
@@ -1167,24 +1193,27 @@ void ChTimestepperNewmark::OnAdvance(double dt) {
         if (verbose && jacobian_update_method != JacobianUpdate::EVERY_ITERATION && call_setup)
             cout << " Newmark call Setup." << endl;
 
-        integrable->StateSolveCorrection(       //
-            Ds, Dl, R, Qc,                      //
-            1.0,                                // factor for M
-            -dt * gamma,                        // factor for dF/dv
-            -dt * dt * beta,                    // factor for dF/dx
-            Xnew, Vnew, T + dt,                 // not used here (scatter = false)
-            false,                              // do not scatter update to Xnew Vnew T+dt before computing correction
-            UpdateFlags::UPDATE_ALL_NO_VISUAL,  // no need for full update, since no scatter
-            call_setup,                         // if true, call the solver's Setup function
-            call_analyze                        // if true, call the solver's Setup analyze phase
+        bool solved = integrable->StateSolveCorrection(  //
+            Ds, Dl, R, Qc,                               //
+            1.0,                                         // factor for M
+            -dt * gamma,                                 // factor for dF/dv
+            -dt * dt * beta,                             // factor for dF/dx
+            Xnew, Vnew, T + dt,                          // not used here (scatter = false)
+            false,                                       // do not scatter update to Xnew Vnew T+dt before computing correction
+            UpdateFlags::UPDATE_ALL_NO_VISUAL,           // no need for full update, since no scatter
+            call_setup,                                  // if true, call the solver's Setup function
+            call_analyze                                 // if true, call the solver's Setup analyze phase
         );
 
         num_step_iters++;
-        num_step_solves++;
-        if (call_setup) {
+        if (call_setup)
             num_step_setups++;
+        if (!solved)
+            break;
+
+        num_step_solves++;
+        if (call_setup)
             call_analyze = false;
-        }
 
         // If using modified Newton, do not call Setup again
         call_setup = (jacobian_update_method == JacobianUpdate::EVERY_ITERATION);
