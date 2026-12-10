@@ -23,14 +23,13 @@
 // so that the apex is the only point of the surface in contact. The elements are massless and practically without
 // stiffness. After the apex has come to rest, there must be exactly one contact at the apex, carrying the weight of the
 // node:
-//    F_n = m g / s_apex,
-// with s_apex the barycentric weight of the contact point at the apex. The contact point is offset from the apex by
-// the sphere-swept radius r along the contact normal, so s_apex = 1 + r sin(a) / H, with a the inclination of the
-// triangles and H their height at the apex (s_apex = 1.005 in the first two tests).
+//    F_n = m g,
+// with clamped barycentric weight s_apex = 1 at the apex (closest point on each triangle to the contact point
+// offset by the sphere-swept radius r along the contact normal).
 //
 // The last test repeats the NSC case with triangles smaller than the sphere-swept radius (H = 0.89 mm, r = 1.5 mm),
 // where the projection of the contact point onto the plane of a triangle is within r of all its edges. The vertex
-// contact must still be recognized as such (s_apex = 1.38). The rim edges, 0.2 mm above the box, are then also within
+// contact must still be recognized as such (F_n = m g). The rim edges, 0.2 mm above the box, are then also within
 // the contact envelope, with a positive gap; they are not counted.
 //
 // =============================================================================
@@ -145,12 +144,8 @@ static void RunVertexContact(ChSystem& sys, std::shared_ptr<ChContactMaterial> c
     reporter->max_distance = z_rim / 2;
     sys.GetContactContainer()->ReportAllContacts(reporter);
 
-    // Barycentric weight of the apex at the contact point (in the final configuration)
-    double dz = z_rim + r - apex->GetPos().z();
-    double H = std::sqrt(std::pow(R * std::cos(CH_PI / n_rim), 2) + dz * dz);
-    double sin_a = dz / H;
-    double s_apex = 1 + r * sin_a / H;
-    double F_expected = m * g / s_apex;
+    // Clamped barycentric weight of the apex at the contact point is 1
+    double F_expected = m * g;
 
     std::cout << "contacts: " << reporter->num_contacts << "  normal force: " << reporter->normal_force << "  expected: " << F_expected << "  apex z: " << apex->GetPos().z()
               << std::endl;

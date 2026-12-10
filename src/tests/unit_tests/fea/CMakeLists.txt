@@ -58,6 +58,7 @@ if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
     utest_FEA_plastic_j2
     utest_FEA_deformation_tangent
     utest_FEA_hyperelastic_mooney_rivlin
+    utest_FEA_contact_triangle_barycentric
   )
 endif()
 
