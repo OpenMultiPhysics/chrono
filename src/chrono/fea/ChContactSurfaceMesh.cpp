@@ -18,6 +18,7 @@
 #include <array>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "chrono/physics/ChSystem.h"
 #include "chrono/utils/ChUtilsGeometry.h"
@@ -43,6 +44,112 @@
 
 namespace chrono {
 namespace fea {
+
+// Compute clamped barycentric coordinates (u, v) of the closest point on triangle (A1, A2, A3) to P, so that the
+// closest point is (1 - u - v) * A1 + u * A2 + v * A3 with u >= 0, v >= 0, and u + v <= 1.
+static void ClosestTriangleBarycentric(const ChVector3d& P, const ChVector3d& A1, const ChVector3d& A2, const ChVector3d& A3, double& u, double& v) {
+    const ChVector3d ab = A2 - A1;
+    const ChVector3d ac = A3 - A1;
+    const ChVector3d ap = P - A1;
+
+    const double d1 = ab.Dot(ap);
+    const double d2 = ac.Dot(ap);
+    if (d1 <= 0.0 && d2 <= 0.0) {
+        u = 0.0;
+        v = 0.0;
+        return;
+    }
+
+    const ChVector3d bp = P - A2;
+    const double d3 = ab.Dot(bp);
+    const double d4 = ac.Dot(bp);
+    if (d3 >= 0.0 && d4 <= d3) {
+        u = 1.0;
+        v = 0.0;
+        return;
+    }
+
+    const double vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 && (d1 - d3) > 0.0) {
+        u = d1 / (d1 - d3);
+        v = 0.0;
+        return;
+    }
+
+    const ChVector3d cp = P - A3;
+    const double d5 = ab.Dot(cp);
+    const double d6 = ac.Dot(cp);
+    if (d6 >= 0.0 && d5 <= d6) {
+        u = 0.0;
+        v = 1.0;
+        return;
+    }
+
+    const double vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 && (d2 - d6) > 0.0) {
+        u = 0.0;
+        v = d2 / (d2 - d6);
+        return;
+    }
+
+    const double va = d3 * d6 - d5 * d4;
+    const double bc_d43 = d4 - d3;
+    const double bc_d56 = d5 - d6;
+    if (va <= 0.0 && bc_d43 >= 0.0 && bc_d56 >= 0.0 && (bc_d43 + bc_d56) > 0.0) {
+        const double w = bc_d43 / (bc_d43 + bc_d56);
+        u = 1.0 - w;
+        v = w;
+        return;
+    }
+
+    const double denom = va + vb + vc;
+    const double scale2 = ab.Length2() * ac.Length2();
+    if (std::isfinite(denom) && std::isfinite(scale2) && scale2 > 0.0 && denom > 1e-14 * scale2) {
+        const double inv = 1.0 / denom;
+        u = std::clamp(vb * inv, 0.0, 1.0);
+        v = std::clamp(vc * inv, 0.0, 1.0 - u);
+        return;
+    }
+
+    // Degenerate or collapsed triangle fallback: project onto the three edges, or centroid if zero-sized
+    const ChVector3d bc = A3 - A2;
+    const double len2[3] = {ab.Length2(), bc.Length2(), ac.Length2()};
+    if (!(len2[0] > 0.0 || len2[1] > 0.0 || len2[2] > 0.0)) {
+        u = 1.0 / 3.0;
+        v = 1.0 / 3.0;
+        return;
+    }
+
+    double best_d2 = std::numeric_limits<double>::infinity();
+    u = 1.0 / 3.0;
+    v = 1.0 / 3.0;
+    if (len2[0] > 0.0) {
+        const double t = std::clamp(ap.Dot(ab) / len2[0], 0.0, 1.0);
+        const double dist2 = (A1 + t * ab - P).Length2();
+        if (dist2 < best_d2) {
+            best_d2 = dist2;
+            u = t;
+            v = 0.0;
+        }
+    }
+    if (len2[1] > 0.0) {
+        const double t = std::clamp(bp.Dot(bc) / len2[1], 0.0, 1.0);
+        const double dist2 = (A2 + t * bc - P).Length2();
+        if (dist2 < best_d2) {
+            best_d2 = dist2;
+            u = 1.0 - t;
+            v = t;
+        }
+    }
+    if (len2[2] > 0.0) {
+        const double t = std::clamp(ap.Dot(ac) / len2[2], 0.0, 1.0);
+        const double dist2 = (A1 + t * ac - P).Length2();
+        if (dist2 < best_d2) {
+            u = 0.0;
+            v = t;
+        }
+    }
+}
 
 // -----------------------------------------------------------------------------
 // ChContactTriangleXYZ
@@ -192,9 +299,7 @@ void ChContactTriangleXYZ::ContactComputeQ(const ChVector3d& F,
     ChVector3d A3(state_x.segment(6, 3));
 
     double s2, s3;
-    bool is_into;
-    ChVector3d p_projected;
-    /*double dist =*/utils::PointTrianglePlaneDistance(point, A1, A2, A3, s2, s3, is_into, p_projected);
+    ClosestTriangleBarycentric(point, A1, A2, A3, s2, s3);
     double s1 = 1 - s2 - s3;
 
     Q.segment(offset + 0, 3) = F.eigen() * s1;
@@ -211,10 +316,7 @@ void ChContactTriangleXYZ::ComputeJacobianForContactPart(const ChVector3d& abs_p
                                                          bool second) {
     // compute the triangular area-parameters s1 s2 s3:
     double s2, s3;
-    bool is_into;
-    ChVector3d p_projected;
-    /*double dist =*/utils::PointTrianglePlaneDistance(abs_point, GetNode(0)->pos, GetNode(1)->pos, GetNode(2)->pos, s2, s3,
-                                                  is_into, p_projected);
+    ClosestTriangleBarycentric(abs_point, GetNode(0)->pos, GetNode(1)->pos, GetNode(2)->pos, s2, s3);
     double s1 = 1 - s2 - s3;
 
     ChMatrix33<> Jx1 = contact_plane.transpose();
@@ -303,10 +405,7 @@ ChVector3d ChContactTriangleXYZ::ComputeNormal(const double U, const double V) {
 }
 
 void ChContactTriangleXYZ::ComputeUVfromP(const ChVector3d& P, double& u, double& v) {
-    bool is_into;
-    ChVector3d p_projected;
-    /*double dist =*/utils::PointTrianglePlaneDistance(P, m_nodes[0]->pos, m_nodes[1]->pos, m_nodes[2]->pos, u, v, is_into,
-                                                  p_projected);
+    ClosestTriangleBarycentric(P, m_nodes[0]->pos, m_nodes[1]->pos, m_nodes[2]->pos, u, v);
 }
 
 // -----------------------------------------------------------------------------
@@ -490,9 +589,7 @@ void ChContactTriangleXYZRot::ContactComputeQ(const ChVector3d& F,
     ChVector3d A3(state_x.segment(14, 3));
 
     double s2, s3;
-    bool is_into;
-    ChVector3d p_projected;
-    utils::PointTrianglePlaneDistance(point, A1, A2, A3, s2, s3, is_into, p_projected);
+    ClosestTriangleBarycentric(point, A1, A2, A3, s2, s3);
     double s1 = 1 - s2 - s3;
     Q.segment(offset + 0, 3) = F.eigen() * s1;
     Q.segment(offset + 6, 3) = F.eigen() * s2;
@@ -517,10 +614,7 @@ void ChContactTriangleXYZRot::ComputeJacobianForContactPart(const ChVector3d& ab
                                                             bool second) {
     // compute the triangular area-parameters s1 s2 s3:
     double s2, s3;
-    bool is_into;
-    ChVector3d p_projected;
-    /*double dist =*/utils::PointTrianglePlaneDistance(abs_point, GetNode(0)->GetPos(), GetNode(1)->GetPos(),
-                                                  GetNode(2)->GetPos(), s2, s3, is_into, p_projected);
+    ClosestTriangleBarycentric(abs_point, GetNode(0)->GetPos(), GetNode(1)->GetPos(), GetNode(2)->GetPos(), s2, s3);
     double s1 = 1 - s2 - s3;
 
     ChMatrix33<> Jx1 = contact_plane.transpose();
@@ -614,10 +708,7 @@ ChVector3d ChContactTriangleXYZRot::ComputeNormal(const double U, const double V
 }
 
 void ChContactTriangleXYZRot::ComputeUVfromP(const ChVector3d& P, double& u, double& v) {
-    bool is_into;
-    ChVector3d p_projected;
-    /*double dist =*/utils::PointTrianglePlaneDistance(P, m_nodes[0]->GetPos(), m_nodes[1]->GetPos(), m_nodes[2]->GetPos(),
-                                                  u, v, is_into, p_projected);
+    ClosestTriangleBarycentric(P, m_nodes[0]->GetPos(), m_nodes[1]->GetPos(), m_nodes[2]->GetPos(), u, v);
 }
 
 
@@ -743,9 +834,7 @@ void ChContactTriangleFieldXYZ::ContactComputeQ(const ChVector3d& F, const ChVec
     ChVector3d A3(state_x.segment(6, 3));
 
     double s2, s3;
-    bool is_into;
-    ChVector3d p_projected;
-    /*double dist =*/utils::PointTrianglePlaneDistance(point, A1, A2, A3, s2, s3, is_into, p_projected);
+    ClosestTriangleBarycentric(point, A1, A2, A3, s2, s3);
     double s1 = 1 - s2 - s3;
 
     Q.segment(offset + 0, 3) = F.eigen() * s1;
@@ -762,9 +851,7 @@ void ChContactTriangleFieldXYZ::ComputeJacobianForContactPart(const ChVector3d& 
                                                          bool second) {
     // compute the triangular area-parameters s1 s2 s3:
     double s2, s3;
-    bool is_into;
-    ChVector3d p_projected;
-    /*double dist =*/utils::PointTrianglePlaneDistance(abs_point, m_nodes[0]->GetPos(), m_nodes[1]->GetPos(), m_nodes[2]->GetPos(), s2, s3, is_into, p_projected);
+    ClosestTriangleBarycentric(abs_point, m_nodes[0]->GetPos(), m_nodes[1]->GetPos(), m_nodes[2]->GetPos(), s2, s3);
     double s1 = 1 - s2 - s3;
 
     ChMatrix33<> Jx1 = contact_plane.transpose();
@@ -851,9 +938,7 @@ ChVector3d ChContactTriangleFieldXYZ::ComputeNormal(const double U, const double
 }
 
 void ChContactTriangleFieldXYZ::ComputeUVfromP(const ChVector3d& P, double& u, double& v) {
-    bool is_into;
-    ChVector3d p_projected;
-    /*double dist =*/utils::PointTrianglePlaneDistance(P, m_nodes[0]->GetPos(), m_nodes[1]->GetPos(), m_nodes[2]->GetPos(), u, v, is_into, p_projected);
+    ClosestTriangleBarycentric(P, m_nodes[0]->GetPos(), m_nodes[1]->GetPos(), m_nodes[2]->GetPos(), u, v);
 }
 
 
