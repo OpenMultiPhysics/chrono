@@ -23,9 +23,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux-x86_64,   os: warp-ubuntu-2404-x64-16x, ext: tar.gz }
-          - { name: windows-x86_64, os: warp-windows-2022-x64-16x, ext: zip }
-          - { name: macos-arm64,    os: warp-macos-15-arm64-12x, ext: tar.gz }
+          - { name: linux-x86_64,   os: warp-ubuntu-2204-x64-16x, ext: tar.gz }
+          - { name: windows-x86_64, os: warp-windows-2025-x64-16x, ext: zip }
+          - { name: macos-arm64,    os: warp-macos-26-arm64-12x, ext: tar.gz }
     defaults:
       run:
         shell: bash
@@ -496,7 +496,7 @@ jobs:
   release:
     name: Publish release packages
     needs: build
-    runs-on: warp-ubuntu-2404-x64-2x
+    runs-on: warp-ubuntu-2204-x64-2x
     # never publish two releases at once (the rolling "latest" / branch releases would race)
     concurrency:
       group: chrono-release
