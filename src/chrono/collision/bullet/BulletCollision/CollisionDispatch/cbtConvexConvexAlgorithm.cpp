@@ -1058,12 +1058,24 @@ void cbtConvexConvexAlgorithm ::processCollision(const cbtCollisionObjectWrapper
 
 		//now perform 'm_numPerturbationIterations' collision queries with the perturbated collision objects
 
+		auto shapeRadius = [](const cbtConvexShape* shape)
+		{
+			cbtVector3 center;
+			cbtScalar radius;
+			shape->getBoundingSphere(center, radius);
+			return radius;
+		};
+		cbtScalar rad0 = shapeRadius(min0);
+		cbtScalar rad1 = shapeRadius(min1);
+		const cbtConvexShape* smaller = rad0 < rad1 ? min0 : min1;
+		const bool skipMeshPerturb = isMeshElement(smaller) || (isMeshElement(min0) && !min1->isPolyhedral()) || (isMeshElement(min1) && !min0->isPolyhedral());
+
 		//perform perturbation when more then 'm_minimumPointsPerturbationThreshold' points
-		/* ***CHRONO*** not for a strictly convex shape (sphere, ellipsoid), which touches in a single point, nor when the
-		shape to perturb (the one with the smaller angular motion disc, see below) is an element of a mesh, beam or node
-		cloud */
+		/* ***CHRONO*** not for a strictly convex shape (sphere, ellipsoid), which touches in a single point, when the
+		smaller shape (by bounding radius, excluding world offsets of FE mesh elements) is a mesh element, or when a
+		non-polyhedral shape (e.g., cylinder, capsule) contacts a mesh element */
 		if (m_numPerturbationIterations && !strictlyConvexPair && resultOut->getPersistentManifold()->getNumContacts() < m_minimumPointsPerturbationThreshold &&
-			!isMeshElement(min0->getAngularMotionDisc() < min1->getAngularMotionDisc() ? min0 : min1))
+			!skipMeshPerturb)
 		{
 			int i;
 			cbtVector3 v0, v1;
@@ -1083,7 +1095,7 @@ void cbtConvexConvexAlgorithm ::processCollision(const cbtCollisionObjectWrapper
 				cbtScalar perturbeAngle;
 				cbtScalar radiusA = min0->getAngularMotionDisc();
 				cbtScalar radiusB = min1->getAngularMotionDisc();
-				if (radiusA < radiusB)
+				if (rad0 < rad1)
 				{
 					perturbeAngle = gContactBreakingThreshold / radiusA;
 					perturbeA = true;
