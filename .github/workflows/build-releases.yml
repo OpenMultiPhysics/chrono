@@ -205,11 +205,21 @@ jobs:
             macOS)   HDF5_PREFIX="$(brew --prefix hdf5)" ;;
           esac
           HDF5_CFG="$(find -L "$HDF5_PREFIX" -maxdepth 5 -iname 'hdf5-config.cmake' | head -1)"
-          [ -n "$HDF5_CFG" ] || { echo "::error::hdf5-config.cmake not found under $HDF5_PREFIX"; exit 1; }
-          HDF5_CFG="$(dirname "$HDF5_CFG")"
-          if command -v cygpath >/dev/null; then HDF5_CFG="$(cygpath -m "$HDF5_CFG")"; fi
-          echo "== HDF5 CMake package: $HDF5_CFG"
-          OPT+=(-DCH_ENABLE_HDF5=ON -DHDF5_DIR="$HDF5_CFG"
+          if [ -n "$HDF5_CFG" ]; then
+            HDF5_CFG="$(dirname "$HDF5_CFG")"
+            if command -v cygpath >/dev/null; then HDF5_CFG="$(cygpath -m "$HDF5_CFG")"; fi
+            echo "== HDF5 CMake package: $HDF5_CFG"
+            OPT+=(-DHDF5_DIR="$HDF5_CFG")
+          else
+            # conda-forge's HDF5 1.14.x Linux package is autotools-built (no hdf5-config.cmake);
+            # FindHDF5.cmake module mode locates headers and libraries via HDF5_ROOT.
+            [ -f "$HDF5_PREFIX/include/H5Cpp.h" ] || { echo "::error::HDF5 headers not found under $HDF5_PREFIX"; exit 1; }
+            HDF5_ROOT_NATIVE="$HDF5_PREFIX"
+            if command -v cygpath >/dev/null; then HDF5_ROOT_NATIVE="$(cygpath -m "$HDF5_ROOT_NATIVE")"; fi
+            echo "== HDF5 prefix (module mode): $HDF5_ROOT_NATIVE"
+            OPT+=(-DHDF5_ROOT="$HDF5_ROOT_NATIVE" -DHDF5_NO_FIND_PACKAGE_CONFIG_FILE=ON)
+          fi
+          OPT+=(-DCH_ENABLE_HDF5=ON
                 -DCH_ENABLE_MODULE_FSI=ON -DCH_ENABLE_MODULE_FSI_TDPF=ON -DCH_ENABLE_MODULE_FSI_SPH=OFF)
 
           # Chrono::Multicore (OpenMP + Thrust), built into every package
