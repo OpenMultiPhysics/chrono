@@ -289,7 +289,8 @@ public:
         mygravity_loader.SetNumIntPoints(this->num_points_gravity);
         mygravity_loader.SetLoadable(mloadable_uvw);
 
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             if (auto melement_volume = std::dynamic_pointer_cast<ChFieldElementVolume>(mel.first)) {
                 mloadable_uvw->SetElement(melement_volume);
                 mygravity_loader.ComputeQ(nullptr, nullptr);
@@ -305,7 +306,6 @@ public:
                 }
             }
         }
-
     }
 
 
