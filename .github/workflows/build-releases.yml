@@ -60,14 +60,15 @@ jobs:
           fi
 
       # HDF5 with its C++ library (Chrono::FSI-TDPF reads hydrodynamic data files). conda-forge package on Linux and
-      # Windows: libraries, headers and CMake package. It is the build that other conda-forge packages (e.g. Cantera)
-      # bring along, so that a single HDF5 library is loaded into a process
+      # Windows: libraries, headers and CMake package. Pin to 1.14.6 (SONAME 310 on Linux) so it matches the HDF5 ABI
+      # that other conda-forge packages (e.g. libcantera-devel 3.2.0) bring along instead of floating to HDF5 2.x, so
+      # that a single HDF5 library is loaded into a process
       - name: Install HDF5 (Linux)
         if: runner.os == 'Linux'
         uses: mamba-org/setup-micromamba@v2
         with:
           environment-name: hdf5
-          create-args: hdf5
+          create-args: hdf5=1.14.6
           micromamba-root-path: ${{ runner.temp }}/micromamba
           cache-environment: true
           init-shell: none
@@ -96,13 +97,13 @@ jobs:
           "$VCPKG_INSTALLATION_ROOT/vcpkg" install eigen3 --triplet x64-windows
 
       # Intel oneMKL for Chrono::PardisoMKL and HDF5 for Chrono::FSI-TDPF (conda-forge packages: headers, import libs,
-      # DLLs, CMake config)
+      # DLLs, CMake config). Pin HDF5 to 1.14.6 to match the ABI shipped by other conda-forge packages (e.g. Cantera).
       - name: Install oneMKL and HDF5 (Windows)
         if: runner.os == 'Windows'
         uses: mamba-org/setup-micromamba@v2
         with:
           environment-name: mkl
-          create-args: mkl-devel hdf5
+          create-args: mkl-devel hdf5=1.14.6
           micromamba-root-path: ${{ runner.temp }}/micromamba
           cache-environment: true
           init-shell: none
