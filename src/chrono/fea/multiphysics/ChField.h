@@ -15,6 +15,9 @@
 #ifndef CHFIELD_H
 #define CHFIELD_H
 
+#include <algorithm>
+#include <vector>
+
 #include "chrono/core/ChApiCE.h"
 #include "chrono/fea/multiphysics/ChFieldElement.h"
 #include "chrono/fea/multiphysics/ChFieldData.h"
@@ -84,27 +87,54 @@ public:
     using T_nodefield = T_data_per_node;
 
     ChField() {}
+    ChField(const ChField& other) : ChFieldBase(other) {
+        n_dofs = other.n_dofs;
+        n_dofs_w = other.n_dofs_w;
+        node_order.reserve(other.node_order.size());
+        for (auto* entry : other.node_order) {
+            auto [it, _] = node_data.emplace(entry->first, entry->second);
+            node_order.push_back(&(*it));
+        }
+    }
+    ChField& operator=(const ChField& other) {
+        if (this != &other) {
+            ChFieldBase::operator=(other);
+            n_dofs = other.n_dofs;
+            n_dofs_w = other.n_dofs_w;
+            node_data.clear();
+            node_order.clear();
+            node_order.reserve(other.node_order.size());
+            for (auto* entry : other.node_order) {
+                auto [it, _] = node_data.emplace(entry->first, entry->second);
+                node_order.push_back(&(*it));
+            }
+        }
+        return *this;
+    }
+    ChField(ChField&&) noexcept = default;
+    ChField& operator=(ChField&&) noexcept = default;
     virtual ~ChField() {}
-    
+
     virtual void AddNode(std::shared_ptr<ChNodeFEAbase> mnode) override {
-        node_data[mnode]; // just key, no need to provide value as it is default constructor of T_per_node
+        EnsureNode(mnode);  // just key, no need to provide value as it is default constructor of T_per_node
     }
 
     virtual void RemoveNode(std::shared_ptr<ChNodeFEAbase> mnode) override {
-        node_data.erase(mnode);
+        auto it = node_data.find(mnode);
+        if (it != node_data.end()) {
+            auto* entry = &(*it);
+            node_order.erase(std::remove(node_order.begin(), node_order.end(), entry), node_order.end());
+            node_data.erase(it);
+        }
     }
 
     virtual bool IsNodeAdded(std::shared_ptr<ChNodeFEAbase> node) override {
         return (node_data.find(node) != node_data.end());
     }
 
-    virtual ChFieldDataState* GetNodeDataPointer(std::shared_ptr<ChNodeFEAbase> node) override {
-        return &node_data[node];
-    }
+    virtual ChFieldDataState* GetNodeDataPointer(std::shared_ptr<ChNodeFEAbase> node) override { return &EnsureNode(node); }
 
-    virtual unsigned int GetNumNodes() override {
-        return (unsigned int)node_data.size();
-    }
+    virtual unsigned int GetNumNodes() override { return (unsigned int)node_order.size(); }
 
     virtual unsigned int GetNumFieldCoordsPosLevel() const override { return T_data_per_node::StaticGetNumCoordsPosLevel(); }
     virtual unsigned int GetNumFieldCoordsVelLevel() const override { return T_data_per_node::StaticGetNumCoordsVelLevel(); }
@@ -112,7 +142,8 @@ public:
     /// Iterator for iterating on ChField nodes (virtual iterator, to be preferred to GetNodeDataPointer() 
     /// because the latter will be slower if iterating on all nodes, passing through hash map)
     class IteratorOnNodes : public ChFieldBase::IteratorOnNodes {
-        using InternalIterator = typename std::unordered_map<std::shared_ptr<ChNodeFEAbase>, T_data_per_node>::iterator;
+        using NodeEntry = typename std::unordered_map<std::shared_ptr<ChNodeFEAbase>, T_data_per_node>::value_type;
+        using InternalIterator = typename std::vector<NodeEntry*>::iterator;
         InternalIterator it_;
         InternalIterator end_;
     public:
@@ -120,8 +151,8 @@ public:
             : it_(begin), end_(end) {}
 
         std::pair<std::shared_ptr<ChNodeFEAbase>, ChFieldDataState&> get() override {
-            ChFieldDataState& mdata = it_->second;
-            std::shared_ptr<ChNodeFEAbase> mnode = it_->first;
+            ChFieldDataState& mdata = (*it_)->second;
+            std::shared_ptr<ChNodeFEAbase> mnode = (*it_)->first;
             return std::pair<std::shared_ptr<ChNodeFEAbase>, ChFieldDataState&>(mnode, mdata);
         }
         void next() override {
@@ -131,9 +162,7 @@ public:
             return it_ == end_;
         }
     };
-    std::unique_ptr<ChFieldBase::IteratorOnNodes> CreateIteratorOnNodes() override {
-        return std::make_unique<IteratorOnNodes>(node_data.begin(), node_data.end());
-    }
+    std::unique_ptr<ChFieldBase::IteratorOnNodes> CreateIteratorOnNodes() override { return std::make_unique<IteratorOnNodes>(node_order.begin(), node_order.end()); }
 
     /// Tells if this represents a field for 1st order ODE, ex. temperature T.
     /// In this casem the ChFieldDataState is assumed to contain T in StateDt, and
@@ -143,9 +172,7 @@ public:
 
     // Fast, but only if type of ChField<...> is known
 
-    T_data_per_node& NodeData(std::shared_ptr<ChNodeFEAbase> node) {
-        return node_data[node];
-    }
+    T_data_per_node& NodeData(std::shared_ptr<ChNodeFEAbase> node) { return EnsureNode(node); }
 
     std::unordered_map<std::shared_ptr<ChNodeFEAbase>, T_data_per_node>& GetNodeDataMap() {
         return node_data;
@@ -161,7 +188,8 @@ public:
         n_dofs = 0;
         n_dofs_w = 0;
 
-        for (auto& node : this->node_data) {
+        for (auto* entry : this->node_order) {
+            auto& node = *entry;
 
             // Attention. Only ChFieldData without sub data can be used in fields, for performance reasons.
             assert(node.second.GetNthSubData(0)==nullptr);
@@ -197,7 +225,8 @@ public:
     ) override {
         unsigned int local_off_x = 0;
         unsigned int local_off_v = 0;
-        for (auto& node : this->node_data) {
+        for (auto* entry : this->node_order) {
+            auto& node = *entry;
             if (!node.second.IsFixed()) {
                 node.second.DataIntStateGather(off_x + local_off_x, x, off_v + local_off_v, v, T);
                 local_off_x += T_data_per_node::StaticGetNumCoordsPosLevel();
@@ -217,7 +246,8 @@ public:
     ) override {
         unsigned int local_off_x = 0;
         unsigned int local_off_v = 0;
-        for (auto& node : this->node_data) {
+        for (auto* entry : this->node_order) {
+            auto& node = *entry;
             if (!node.second.IsFixed()) {
                 node.second.DataIntStateScatter(off_x + local_off_x, x, off_v + local_off_v, v, T);
                 local_off_x += T_data_per_node::StaticGetNumCoordsPosLevel();
@@ -232,7 +262,8 @@ public:
         ChStateDelta& a            ///< acceleration part of state vector derivative
     ) override {
         unsigned int local_off_a = 0;
-        for (auto& node : this->node_data) {
+        for (auto* entry : this->node_order) {
+            auto& node = *entry;
             if (!node.second.IsFixed()) {
                 node.second.DataIntStateGatherAcceleration(off_a + local_off_a, a);
                 local_off_a += T_data_per_node::StaticGetNumCoordsVelLevel();
@@ -245,7 +276,8 @@ public:
         const ChStateDelta& a  ///< acceleration part of state vector derivative
     ) override {
         unsigned int local_off_a = 0;
-        for (auto& node : this->node_data) {
+        for (auto* entry : this->node_order) {
+            auto& node = *entry;
             if (!node.second.IsFixed()) {
                 node.second.DataIntStateScatterAcceleration(off_a + local_off_a, a);
                 local_off_a += T_data_per_node::StaticGetNumCoordsVelLevel();
@@ -264,7 +296,8 @@ public:
     ) override {
         unsigned int local_off_x = 0;
         unsigned int local_off_v = 0;
-        for (auto& node : this->node_data) {
+        for (auto* entry : this->node_order) {
+            auto& node = *entry;
             if (!node.second.IsFixed()) {
                 node.second.DataIntStateIncrement(off_x + local_off_x, x_new, x, off_v + local_off_v, Dv);
                 local_off_x += T_data_per_node::StaticGetNumCoordsPosLevel();
@@ -284,7 +317,8 @@ public:
     ) override {
         unsigned int local_off_x = 0;
         unsigned int local_off_v = 0;
-        for (auto& node : this->node_data) {
+        for (auto* entry : this->node_order) {
+            auto& node = *entry;
             if (!node.second.IsFixed()) {
                 node.second.DataIntStateGetIncrement(off_x + local_off_x, x_new, x, off_v + local_off_v, Dv);
                 local_off_x += T_data_per_node::StaticGetNumCoordsPosLevel();
@@ -301,7 +335,8 @@ public:
     ) override {
         // nodes applied forces
         unsigned int local_off_v = 0;
-        for (auto& node : this->node_data) {
+        for (auto* entry : this->node_order) {
+            auto& node = *entry;
             if (!node.second.IsFixed()) {
                 node.second.DataIntLoadResidual_F(off + local_off_v, R, c);
                 local_off_v += T_data_per_node::StaticGetNumCoordsVelLevel();
@@ -318,7 +353,8 @@ public:
     ) override {
         // nodal masses
         unsigned int local_off_v = 0;
-        for (auto& node : this->node_data) {
+        for (auto* entry : this->node_order) {
+            auto& node = *entry;
             if (!node.second.IsFixed()) {
                 node.second.DataIntLoadResidual_Mv(off + local_off_v, R, w, c);
                 local_off_v += T_data_per_node::StaticGetNumCoordsVelLevel();
@@ -336,7 +372,8 @@ public:
     ) override {
         // nodal masses
         unsigned int local_off_v = 0;
-        for (auto& node : this->node_data) {
+        for (auto* entry : this->node_order) {
+            auto& node = *entry;
             if (!node.second.IsFixed()) {
                 node.second.DataIntLoadLumpedMass_Md(off + local_off_v, Md, err, c);
                 local_off_v += T_data_per_node::StaticGetNumCoordsVelLevel();
@@ -354,7 +391,8 @@ public:
         const ChVectorDynamic<>& Qc  ///< vector copied into the \e Qb 'constraint' term of the constraints
     ) override {
         unsigned int local_off_v = 0;
-        for (auto& node : this->node_data) {
+        for (auto* entry : this->node_order) {
+            auto& node = *entry;
             if (!node.second.IsFixed()) {
                 node.second.DataIntToDescriptor(off_v + local_off_v, v, R);
                 local_off_v += T_data_per_node::StaticGetNumCoordsVelLevel();
@@ -370,7 +408,8 @@ public:
         ChVectorDynamic<>& L       ///< vector to where \e L 'lagrangian ' term of the constraints will be copied
     ) override {
         unsigned int local_off_v = 0;
-        for (auto& node : this->node_data) {
+        for (auto* entry : this->node_order) {
+            auto& node = *entry;
             if (!node.second.IsFixed()) {
                 node.second.DataIntFromDescriptor(off_v + local_off_v, v);
                 local_off_v += T_data_per_node::StaticGetNumCoordsVelLevel();
@@ -379,12 +418,20 @@ public:
     }
 
     virtual void InjectVariables(ChSystemDescriptor& descriptor) override {
-        for (auto& node : this->node_data)
-            node.second.InjectVariables(descriptor);
+        for (auto* entry : this->node_order)
+            entry->second.InjectVariables(descriptor);
     }
 
 protected:
+  T_data_per_node& EnsureNode(const std::shared_ptr<ChNodeFEAbase>& mnode) {
+      auto [it, inserted] = node_data.try_emplace(mnode);
+      if (inserted)
+          node_order.push_back(&(*it));
+      return it->second;
+  }
+
     std::unordered_map<std::shared_ptr<ChNodeFEAbase>, T_data_per_node> node_data;
+    std::vector<typename std::unordered_map<std::shared_ptr<ChNodeFEAbase>, T_data_per_node>::value_type*> node_order;
 
     unsigned int n_dofs;    ///< total degrees of freedom
     unsigned int n_dofs_w;  ///< total degrees of freedom, derivative (Lie algebra)
@@ -433,7 +480,7 @@ public:
     /// it sets the initial value x  to the current reference position X of the node. 
   
     virtual void AddNode(std::shared_ptr<ChNodeFEAbase> mnode) override {
-        ChFieldDataPos3D& data = node_data[mnode]; // just key, no need to provide value as it is default constructor of T_per_node
+        ChFieldDataPos3D& data = EnsureNode(mnode);  // just key, no need to provide value as it is default constructor of T_per_node
 
         // initialize default x value
         if (auto posnode = std::dynamic_pointer_cast<ChNodeFEAfieldXYZ>(mnode)) {

@@ -15,6 +15,9 @@
 #ifndef CHFEMODEL_H
 #define CHFEMODEL_H
 
+#include <algorithm>
+#include <vector>
+
 #include "chrono/core/ChApiCE.h"
 #include "chrono/core/ChFrame.h"
 #include "chrono/core/ChTensors.h"
@@ -250,6 +253,8 @@ public:
         // try_emplace inserts only if key is not present,
         // constructing DataPerElement in place with default constructor.
         auto [it, inserted] = element_datamap.try_emplace(melement);
+        if (inserted)
+            element_order.push_back(&(*it));
         return it->second;
     }
 
@@ -261,10 +266,17 @@ public:
     virtual void AddElement(std::shared_ptr<ChFieldElement> melement) override {
         auto data_el = DataPerElement(melement->GetNumMaterialPoints(), melement->GetNumNodes());
         //...TO DO as done in InitialSetup
-        element_datamap.insert(std::make_pair(melement, std::move(data_el)));
+        auto [it, inserted] = element_datamap.emplace(melement, std::move(data_el));
+        if (inserted)
+            element_order.push_back(&(*it));
     }
     virtual void RemoveElement(std::shared_ptr<ChFieldElement> melement) override {
-        element_datamap.erase(melement);
+        auto it = element_datamap.find(melement);
+        if (it != element_datamap.end()) {
+            auto* entry = &(*it);
+            element_order.erase(std::remove(element_order.begin(), element_order.end(), entry), element_order.end());
+            element_datamap.erase(it);
+        }
     }
     virtual bool IsElementAdded(std::shared_ptr<ChFieldElement> melement) override {
         return (element_datamap.find(melement) != element_datamap.end());
@@ -282,7 +294,8 @@ public:
             per_node_coords_vel += this->fields[i_field]->GetNumFieldCoordsVelLevel();
         }
 
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
 
             // setup array of quadrature data
             if (!this->GetMaterial() || !this->GetMaterial()->CreateMaterialPointData()) {
@@ -336,44 +349,36 @@ public:
     virtual std::shared_ptr<ChFieldBase> GetField(int nfield) override { return fields[nfield]; }
 
     class IteratorOnElements : public ChFEModel::IteratorOnElements {
-        using InternalIterator = typename std::unordered_map<std::shared_ptr<ChFieldElement>, DataPerElement>::iterator;
+        using ElementEntry = typename std::unordered_map<std::shared_ptr<ChFieldElement>, DataPerElement>::value_type;
+        using InternalIterator = typename std::vector<ElementEntry*>::iterator;
         InternalIterator it_;
         InternalIterator end_;
-    public:
-        IteratorOnElements(InternalIterator begin, InternalIterator end)
-            : it_(begin), end_(end) {}
 
-        std::shared_ptr<ChFieldElement> get_element() override {
-            return it_->first;
-        }
-        ChElementData& get_data_per_element() override {
-            return it_->second.element_data;
-        }
+      public:
+        IteratorOnElements(InternalIterator begin, InternalIterator end) : it_(begin), end_(end) {}
+
+        std::shared_ptr<ChFieldElement> get_element() override { return (*it_)->first; }
+        ChElementData& get_data_per_element() override { return (*it_)->second.element_data; }
         ChFieldData* get_data_per_matpoint(unsigned int i_matpoint) override {
-            if (it_->second.matpoints_data.size())
-                return it_->second.matpoints_data[i_matpoint].get();
+            if ((*it_)->second.matpoints_data.size())
+                return (*it_)->second.matpoints_data[i_matpoint].get();
             else
                 return nullptr;
         }
         ChFieldData* get_data_per_matpoint_aux(unsigned int i_matpoint) override {
-            if (it_->second.matpoints_data_aux.size())
-                return &(it_->second.matpoints_data_aux[i_matpoint]);
-            else 
+            if ((*it_)->second.matpoints_data_aux.size())
+                return &((*it_)->second.matpoints_data_aux[i_matpoint]);
+            else
                 return nullptr;
         }
-        ChFieldDataState* get_data_per_node(unsigned int i_node, unsigned int i_field) override {
-            return it_->second.nodes_data[i_node][i_field];
-        }
+        ChFieldDataState* get_data_per_node(unsigned int i_node, unsigned int i_field) override { return (*it_)->second.nodes_data[i_node][i_field]; }
         void next() override {
-            if (it_ != end_) ++it_;
+            if (it_ != end_)
+                ++it_;
         }
-        bool is_end() const override {
-            return it_ == end_;
-        }
+        bool is_end() const override { return it_ == end_; }
     };
-    std::unique_ptr<ChFEModel::IteratorOnElements> CreateIteratorOnElements() override {
-        return std::make_unique<IteratorOnElements>(element_datamap.begin(), element_datamap.end());
-    }
+    std::unique_ptr<ChFEModel::IteratorOnElements> CreateIteratorOnElements() override { return std::make_unique<IteratorOnElements>(element_order.begin(), element_order.end()); }
 
     virtual void GetFieldStateBlock(std::shared_ptr<ChFieldElement> melement, ChVectorDynamic<>& S, unsigned int i_field)  override {
         auto& elementdata = this->ElementData(melement);
@@ -512,7 +517,8 @@ public:
         n_dofs = 0;
         n_dofs_w = 0;
 
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             for (auto& matpoint : mel.second.matpoints_data) {
                 matpoint.get()->ForEach([&](ChFieldData* subdata) {
                     if (ChFieldDataState* mpointstate = dynamic_cast<ChFieldDataState*>(subdata)) {
@@ -535,8 +541,8 @@ public:
 
         this->InitialDataSetup();
 
-        for (auto& mel : this->element_datamap) {
-            mel.first->SetupInitial(this->GetSystem());
+        for (auto* mel_ptr : this->element_order) {
+            mel_ptr->first->SetupInitial(this->GetSystem());
         }
     }
 
@@ -544,7 +550,8 @@ public:
         // Parent class update
         ChPhysicsItem::Update(time, update_flags);
 
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             mel.first->Update();
         }
     }
@@ -566,7 +573,8 @@ public:
     ) override {
         unsigned int local_off_x = 0;
         unsigned int local_off_v = 0;
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             for (auto& matpoint : mel.second.matpoints_data) {
                 matpoint.get()->ForEach([&](ChFieldData* subdata) {
                     if (ChFieldDataState* mpointstate = dynamic_cast<ChFieldDataState*>(subdata)) {
@@ -592,7 +600,8 @@ public:
     ) override {
         unsigned int local_off_x = 0;
         unsigned int local_off_v = 0;
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             for (auto& matpoint : mel.second.matpoints_data) {
                 matpoint.get()->ForEach([&](ChFieldData* subdata) {
                     if (ChFieldDataState* mpointstate = dynamic_cast<ChFieldDataState*>(subdata)) {
@@ -613,7 +622,8 @@ public:
         ChStateDelta& a            ///< acceleration part of state vector derivative
     ) override {
         unsigned int local_off_a = 0;
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             for (auto& matpoint : mel.second.matpoints_data) {
                 matpoint.get()->ForEach([&](ChFieldData* subdata) {
                     if (ChFieldDataState* mpointstate = dynamic_cast<ChFieldDataState*>(subdata)) {
@@ -632,7 +642,8 @@ public:
         const ChStateDelta& a  ///< acceleration part of state vector derivative
     ) override {
         unsigned int local_off_a = 0;
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             for (auto& matpoint : mel.second.matpoints_data) {
                 matpoint.get()->ForEach([&](ChFieldData* subdata) {
                     if (ChFieldDataState* mpointstate = dynamic_cast<ChFieldDataState*>(subdata)) {
@@ -657,7 +668,8 @@ public:
     ) override {
         unsigned int local_off_x = 0;
         unsigned int local_off_v = 0;
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             for (auto& matpoint : mel.second.matpoints_data) {
                 matpoint.get()->ForEach([&](ChFieldData* subdata) {
                     if (ChFieldDataState* mpointstate = dynamic_cast<ChFieldDataState*>(subdata)) {
@@ -673,7 +685,8 @@ public:
     }
 
     virtual void IntStateOnEndStep(double T) override {
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             ElementUpdateEndStep(mel.first, mel.second, T);
         }
     }
@@ -689,7 +702,8 @@ public:
     ) override {
         unsigned int local_off_x = 0;
         unsigned int local_off_v = 0;
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             for (auto& matpoint : mel.second.matpoints_data) {
                 matpoint.get()->ForEach([&](ChFieldData* subdata) {
                     if (ChFieldDataState* mpointstate = dynamic_cast<ChFieldDataState*>(subdata)) {
@@ -712,7 +726,8 @@ public:
     ) override {
         // loads on element integration points states (if any)
         unsigned int local_off_v = 0;
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             for (auto& matpoint : mel.second.matpoints_data) {
                 matpoint.get()->ForEach([&](ChFieldData* subdata) {
                     if (ChFieldDataState* mpointstate = dynamic_cast<ChFieldDataState*>(subdata)) {
@@ -726,7 +741,8 @@ public:
         }
 
         // loads on nodes connected by the elements of the model - here come the internal force vectors!!!
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             ChVectorDynamic<> Fi; // will be resized and zeroed by ElementComputeInternalLoads
 
             //****COMPUTATIONAL OVERHEAD - compute all the F loads here
@@ -745,8 +761,7 @@ public:
                 }
             }
 
-        } // end loop on elements
-
+        }  // end loop on elements
     }
 
     /// Takes the M*w  term,  multiplying mass by a vector, scale and adds to R at given offset:
@@ -758,7 +773,8 @@ public:
     ) override {
         // M*w   caused by element states (if any) if they have some atomic mass
         unsigned int local_off_v = 0;
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             for (auto& matpoint : mel.second.matpoints_data) {
                 matpoint.get()->ForEach([&](ChFieldData* subdata) {
                     if (ChFieldDataState* mpointstate = dynamic_cast<ChFieldDataState*>(subdata)) {
@@ -772,7 +788,8 @@ public:
         }
 
         // M*w   caused by elements, where M is the mass matrix of the element
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
 
             int numelcoords = this->GetNumPerNodeCoordsVelLevel() * mel.first->GetNumNodes();
 
@@ -807,8 +824,6 @@ public:
                     stride += nfield_coords;
                 }
             }
-
-
         }
     }
 
@@ -822,7 +837,8 @@ public:
     ) override {
         // Md   caused by element states (if any) if they have some 'mass'
         unsigned int local_off_v = 0;
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             for (auto& matpoint : mel.second.matpoints_data) {
                 matpoint.get()->ForEach([&](ChFieldData* subdata) {
                     if (ChFieldDataState* mpointstate = dynamic_cast<ChFieldDataState*>(subdata)) {
@@ -835,7 +851,8 @@ public:
             }
         }
         // Md   caused by elements, based on mass matrix of the element
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
 
             // Possible computational inefficiency: compute the consistent M matrix
             ChVectorDynamic<> Md_i;
@@ -853,7 +870,6 @@ public:
                     stride += nfield_coords;
                 }
             }
-
         }
     }
 
@@ -867,7 +883,8 @@ public:
         const ChVectorDynamic<>& Qc  ///< vector copied into the \e Qb 'constraint' term of the constraints
     ) override {
         unsigned int local_off_v = 0;
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             for (auto& matpoint : mel.second.matpoints_data) {
                 matpoint.get()->ForEach([&](ChFieldData* subdata) {
                     if (ChFieldDataState* mpointstate = dynamic_cast<ChFieldDataState*>(subdata)) {
@@ -889,7 +906,8 @@ public:
         ChVectorDynamic<>& L       ///< vector to where \e L 'lagrangian ' term of the constraints will be copied
     ) override {
         unsigned int local_off_v = 0;
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             for (auto& matpoint : mel.second.matpoints_data) {
                 matpoint.get()->ForEach([&](ChFieldData* subdata) {
                     if (ChFieldDataState* mpointstate = dynamic_cast<ChFieldDataState*>(subdata)) {
@@ -904,7 +922,8 @@ public:
     }
 
     virtual void InjectVariables(ChSystemDescriptor& descriptor) override {
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             for (auto& matpoint : mel.second.matpoints_data) {
                 matpoint.get()->ForEach([&](ChFieldData* subdata) {
                     if (ChFieldDataState* mfielddata = dynamic_cast<ChFieldDataState*>(subdata)) {
@@ -917,7 +936,8 @@ public:
 
 
     virtual void LoadKRMMatrices(double Kfactor, double Rfactor, double Mfactor) override {
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             if (mel.second.element_data.GetKRM()) {
 
                 //****COMPUTATIONAL OVERHEAD - compute all the tangent matrices here
@@ -926,12 +946,12 @@ public:
                     mel.second.element_data.GetKRM()->GetMatrix(),
                     Kfactor, Rfactor, Mfactor);
             }
-
         }
     }
 
     virtual void InjectKRMMatrices(ChSystemDescriptor& descriptor) override {
-        for (auto& mel : this->element_datamap) {
+        for (auto* mel_ptr : this->element_order) {
+            auto& mel = *mel_ptr;
             if (mel.second.element_data.GetKRM())
                 descriptor.InsertKRMBlock(mel.second.element_data.GetKRM());
         }
@@ -945,6 +965,7 @@ protected:
 
 
     std::unordered_map<std::shared_ptr<ChFieldElement>, DataPerElement> element_datamap;
+    std::vector<typename std::unordered_map<std::shared_ptr<ChFieldElement>, DataPerElement>::value_type*> element_order;
 
     std::array < std::shared_ptr<ChFieldBase>, std::tuple_size_v<T_per_node> > fields;
 

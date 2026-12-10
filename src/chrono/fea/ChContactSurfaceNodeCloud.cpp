@@ -203,14 +203,14 @@ void ChContactSurfaceNodeCloud::AddNode(ChFieldDataPos3D* nodedata, const double
 void ChContactSurfaceNodeCloud::AddAllNodes(std::shared_ptr<ChFEModel> meshmodel, double point_radius) {
     for (int ifield = 0; ifield < meshmodel->GetNumFields(); ++ifield)
         if (auto field_disp = std::dynamic_pointer_cast<ChFieldDisplacement3D>(meshmodel->GetField(ifield))) {
-            for (auto& mnode : field_disp->GetNodeDataMap())
-                this->AddNode(&mnode.second, point_radius);
+            for (auto it = field_disp->CreateIteratorOnNodes(); !it->is_end(); it->next())
+                this->AddNode(static_cast<ChFieldDataPos3D*>(&it->get().second), point_radius);
         }
 }
 
 void ChContactSurfaceNodeCloud::AddAllNodes(std::shared_ptr<ChFieldDisplacement3D> meshfield, double point_radius) {
-    for (auto& mnode : meshfield->GetNodeDataMap())
-            this->AddNode(&mnode.second, point_radius);
+    for (auto it = meshfield->CreateIteratorOnNodes(); !it->is_end(); it->next())
+        this->AddNode(static_cast<ChFieldDataPos3D*>(&it->get().second), point_radius);
 }
 
 #endif
