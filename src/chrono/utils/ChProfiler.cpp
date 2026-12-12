@@ -23,10 +23,12 @@
 #include "chrono/core/ChTimer.h"
 #include "chrono/utils/ChProfiler.h"
 
-#include <ctime>
-#include <ratio>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <ctime>
+#include <ratio>
+#include <thread>
 
 namespace chrono {
 namespace utils {
@@ -34,11 +36,14 @@ namespace utils {
 #ifndef CH_NO_PROFILE
 
 static ChTimer gProfileClock;
+static std::atomic<long long> gProfileOriginUs{std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()};
 
     #define mymin(a, b) (a > b ? a : b)
 
 inline void Profile_Get_Ticks(unsigned long int* ticks) {
-    *ticks = (unsigned long)gProfileClock.GetTimeMicroseconds();
+    auto now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    auto origin = gProfileOriginUs.load(std::memory_order_relaxed);
+    *ticks = now_us >= origin ? static_cast<unsigned long int>(now_us - origin) : 0UL;
 }
 
 inline float Profile_Get_Tick_Rate(void) {
@@ -193,6 +198,19 @@ ChProfileNode* ChProfileManager::CurrentNode = &ChProfileManager::Root;
 int ChProfileManager::FrameCounter = 0;
 unsigned long int ChProfileManager::ResetTime = 0;
 
+namespace {
+std::thread::id PrimaryProfileThreadId() {
+    static const std::thread::id id = std::this_thread::get_id();
+    return id;
+}
+
+ChProfileNode*& WorkerCurrentNode() {
+    thread_local ChProfileNode tl_root("Root", NULL);
+    thread_local ChProfileNode* tl_current = &tl_root;
+    return tl_current;
+}
+}  // namespace
+
 /***********************************************************************************************
  * ChProfileManager::Start_Profile -- Begin a named profile                                    *
  *                                                                                             *
@@ -207,11 +225,12 @@ unsigned long int ChProfileManager::ResetTime = 0;
  * the profiling code for efficiency.                                                          *
  *=============================================================================================*/
 void ChProfileManager::Start_Profile(const char* name) {
-    if (name != CurrentNode->Get_Name()) {
-        CurrentNode = CurrentNode->Get_Sub_Node(name);
+    ChProfileNode*& cur = (std::this_thread::get_id() == PrimaryProfileThreadId()) ? CurrentNode : WorkerCurrentNode();
+    if (name != cur->Get_Name()) {
+        cur = cur->Get_Sub_Node(name);
     }
 
-    CurrentNode->Call();
+    cur->Call();
 }
 
 /***********************************************************************************************
@@ -220,8 +239,11 @@ void ChProfileManager::Start_Profile(const char* name) {
 void ChProfileManager::Stop_Profile(void) {
     // Return will indicate whether we should back up to our parent (we may
     // be profiling a recursive function)
-    if (CurrentNode->Return()) {
-        CurrentNode = CurrentNode->Get_Parent();
+    ChProfileNode*& cur = (std::this_thread::get_id() == PrimaryProfileThreadId()) ? CurrentNode : WorkerCurrentNode();
+    if (cur->Return()) {
+        if (ChProfileNode* parent = cur->Get_Parent()) {
+            cur = parent;
+        }
     }
 }
 
@@ -233,6 +255,7 @@ void ChProfileManager::Stop_Profile(void) {
 void ChProfileManager::Reset(void) {
     gProfileClock.reset();
     gProfileClock.start();
+    gProfileOriginUs.store(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(), std::memory_order_relaxed);
     Root.Reset();
     Root.Call();
     FrameCounter = 0;
