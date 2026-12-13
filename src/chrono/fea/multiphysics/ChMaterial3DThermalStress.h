@@ -15,6 +15,8 @@
 #ifndef CHMATERIAL3DTHERMALSTRESS_H
 #define CHMATERIAL3DTHERMALSTRESS_H
 
+#include <vector>
+
 #include "chrono/fea/multiphysics/ChMaterial3DStress.h"
 #include "chrono/fea/multiphysics/ChMaterial3DThermal.h"
 
@@ -36,8 +38,13 @@ class ChFieldData;
 /// ChMaterial3DThermal, and a one for the 3D stress problem, which could be one of the
 /// many ChMaterial3DStress classes, ex. StVenant or Mooney-Rivlin or Ogden etc.
 
-class ChMaterial3DThermalStress : public ChMaterial3DDensity {
-public:
+class ChApi ChMaterial3DThermalStress : public ChMaterial3DDensity {
+  public:
+    /// Interpretation of a temperature-dependent thermal expansion coefficient table.
+    enum class AlphaTableMode {
+        TANGENT,  ///< Table values represent instantaneous tangent alpha(T) = d(eps_th)/dT
+        SECANT    ///< Table values represent secant CTE alpha_bar(T) relative to table_ref_temp
+    };
 
     ChMaterial3DThermalStress() {}
 
@@ -49,13 +56,59 @@ public:
     /// Material for thermal field computation
     std::shared_ptr<ChMaterial3DThermal> material_thermal;
 
+    /// Set constant thermal expansion coefficient [1/K]. Ex. aluminium (23e-6)/K, steel (11e-6)/K.
+    /// Clears any active temperature-dependent table.
+    void SetThermalExpansionCoefficient(double mte) {
+        thermal_expansion_coefficient = mte;
+        m_use_alpha_table = false;
+    }
 
-    /// Set thermal expansion coefficient [1/K].  Ex. aluminium (23*10e-6)/K, steel (11*10e-6)/K
-    void SetThermalExpansionCoefficient(double mte) { thermal_expansion_coefficient = mte; }
+    /// Get constant thermal expansion coefficient [1/K] (or tangent CTE at rest temperature if a table is active).
+    double GetThermalExpansionCoefficient() const { return m_use_alpha_table ? GetThermalExpansionCoefficient(rest_temperature) : thermal_expansion_coefficient; }
 
-    /// Get thermal expansion coefficient [1/K]
-    double GetThermalExpansionCoefficient() const { return thermal_expansion_coefficient; }
-    
+    /// Set a piecewise-linear temperature-dependent tangent thermal expansion table alpha(T) [1/K].
+    /// Thermal strain is integrated exactly as eps_th(T) = integral_{T_ref}^{T} alpha(tau) dtau,
+    /// with exact derivative d(eps_th)/dT = alpha(T). Outside [T_min, T_max], alpha(T) is clamped
+    /// to endpoint values. Input points are sorted by temperature; strictly increasing temperatures
+    /// are required after sorting.
+    void SetAlphaTable(const std::vector<double>& temps, const std::vector<double>& alphas);
+
+    /// Set a piecewise-linear temperature-dependent secant thermal expansion table alpha_bar(T) [1/K]
+    /// defined relative to table_ref_temp [K], so eps_th(T) = alpha_bar(T)*(T - T_tbl) -
+    /// alpha_bar(T_ref)*(T_ref - T_tbl), with exact derivative d(eps_th)/dT.
+    void SetSecantAlphaTable(const std::vector<double>& temps, const std::vector<double>& alphas, double table_ref_temp);
+
+    /// Disable any temperature-dependent CTE table and revert to the constant thermal expansion coefficient.
+    void ClearAlphaTable();
+
+    /// Return true if a temperature-dependent CTE table is active.
+    bool HasAlphaTable() const { return m_use_alpha_table; }
+
+    /// Return the active CTE table interpretation mode.
+    AlphaTableMode GetAlphaTableMode() const { return m_alpha_mode; }
+
+    /// Return the sorted table temperature knots [K].
+    const std::vector<double>& GetAlphaTableTemperatures() const { return m_alpha_temps; }
+
+    /// Return the table CTE values [1/K] matching GetAlphaTableTemperatures().
+    const std::vector<double>& GetAlphaTableValues() const { return m_alpha_values; }
+
+    /// Evaluate the instantaneous (tangent) thermal expansion coefficient alpha(T) = d(eps_th)/dT [1/K].
+    double GetThermalExpansionCoefficient(double T) const;
+
+    /// Evaluate the integrated thermal strain eps_th(T) = integral_{T_ref}^{T} alpha(tau) dtau relative to
+    /// rest_temperature. For constant alpha, this reduces to alpha * (T - rest_temperature).
+    double GetThermalStrain(double T) const;
+
+    /// Evaluate the isotropic thermal stretch factor alpha_t(T) = 1 + eps_th(T).
+    double GetThermalStretch(double T) const { return 1.0 + GetThermalStrain(T); }
+
+    /// Evaluate the effective secant thermal expansion coefficient eps_th(T) / (T - rest_temperature) [1/K].
+    /// Returns GetThermalExpansionCoefficient(rest_temperature) in the limit T -> rest_temperature.
+    double GetSecantThermalExpansionCoefficient(double T) const;
+
+    /// Compute both thermal stretch alpha_t(T) = 1 + eps_th(T) and its exact derivative d(alpha_t)/dT = alpha(T).
+    void ComputeThermalExpansion(double T, double& alpha_t, double& dalpha_t_dT) const;
 
     /// Set rest temperature [K]. No thermal expanson at point, if point temperature is this.
     void SetRestTemperature(double mt) { rest_temperature = mt; }
@@ -67,8 +120,10 @@ public:
     /// Set density of material. Both for stress problem and for thermal problem.
     virtual void SetDensity(double md) override { 
         this->ChMaterial3DDensity::SetDensity(md);
-        this->material_stress->SetDensity(md);
-        this->material_thermal->SetDensity(md);
+        if (this->material_stress)
+            this->material_stress->SetDensity(md);
+        if (this->material_thermal)
+            this->material_thermal->SetDensity(md);
     }
 
     /*
@@ -148,12 +203,19 @@ public:
     }
 
 private:
-    double thermal_expansion_coefficient = 0;
-    double rest_temperature = 0;
+  double EvaluateTableValue(double T, double* dval_dT = nullptr) const;
+  double EvaluateTangentIntegralFromT0(double T) const;
+
+  double thermal_expansion_coefficient = 0;
+  double rest_temperature = 0;
+
+  bool m_use_alpha_table = false;
+  AlphaTableMode m_alpha_mode = AlphaTableMode::TANGENT;
+  double m_secant_ref_temp = 0;
+  std::vector<double> m_alpha_temps;
+  std::vector<double> m_alpha_values;
+  std::vector<double> m_alpha_cum_integral;
 };
-
-
-
 
 /// @} chrono_fea
 

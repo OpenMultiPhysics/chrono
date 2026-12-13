@@ -569,6 +569,7 @@ set(Chrono_fea_multiphysics_SOURCES
     fea/multiphysics/ChLoaderHeatRadiation.cpp
     fea/multiphysics/ChLoaderHeatConvection.cpp
     fea/multiphysics/ChLoaderHeatVolumetricSource.cpp
+    fea/multiphysics/ChLoaderHeatMovingSource.cpp
     fea/multiphysics/ChBuilderVolume.cpp
     fea/multiphysics/ChLinkFieldNode.cpp
     fea/multiphysics/ChSurfaceOfModel.cpp
@@ -610,6 +611,7 @@ set(Chrono_fea_multiphysics_HEADERS
     fea/multiphysics/ChLoaderHeatRadiation.h
     fea/multiphysics/ChLoaderHeatConvection.h
     fea/multiphysics/ChLoaderHeatVolumetricSource.h
+    fea/multiphysics/ChLoaderHeatMovingSource.h
     fea/multiphysics/ChBuilderVolume.h
     fea/multiphysics/ChLinkFieldNode.h
     fea/multiphysics/ChSurfaceOfModel.h

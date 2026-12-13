@@ -140,9 +140,9 @@ public:
 
         ChMatrix33d F = J_x * J_X_inv;
 
-        // Thermal deformation: 
-        // alpha_t = 1 + alpha *(T - T_0)
-        double alpha_t = 1 + material_thermalstress->GetThermalExpansionCoefficient() * (T - material_thermalstress->GetRestTemperature());
+        // Thermal deformation:
+        // alpha_t = 1 + eps_th(T)
+        double alpha_t = material_thermalstress->GetThermalStretch(T);
         // Isotropic F_t initial deformation
         ChMatrix33d F_t_inv;
         F_t_inv.setZero(); F_t_inv.fillDiagonal(1.0 / alpha_t);
@@ -276,9 +276,9 @@ public:
 
         ChMatrix33d F = J_x * J_X_inv;
 
-        // Thermal deformation: 
-        // alpha_t = 1 + alpha *(T - T_0)
-        double alpha_t = 1 + material_thermalstress->GetThermalExpansionCoefficient() * (T - material_thermalstress->GetRestTemperature());
+        // Thermal deformation:
+        // alpha_t = 1 + eps_th(T)
+        double alpha_t = material_thermalstress->GetThermalStretch(T);
         // Isotropic F_t initial deformation
         ChMatrix33d F_t_inv;
         F_t_inv.setZero(); F_t_inv.fillDiagonal(1.0 / alpha_t);
@@ -343,7 +343,7 @@ public:
                 ChVectorN<double, 6> C_m_voigt;
                 C_m_voigt << C_m(0, 0), C_m(1, 1), C_m(2, 2), 2 * C_m(1, 2), 2 * C_m(0, 2), 2 * C_m(0, 1);
                 ChVectorN<double, 6> dS = S_stress - C * C_m_voigt;
-                double alpha = material_thermalstress->GetThermalExpansionCoefficient();
+                double alpha = material_thermalstress->GetThermalExpansionCoefficient(T);
                 H.block(n_ele_coords_thermal, 0, n_ele_coords_deform, n_ele_coords_thermal) += (Rpfactor * alpha * alpha_t) * (B.transpose() * dS) * N;
             }
         }
