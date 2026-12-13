@@ -80,12 +80,30 @@ void ChLinkNodeFrameGeneric::Update(double time, UpdateFlags update_flags) {
 }
 
 ChVectorDynamic<> ChLinkNodeFrameGeneric::GetConstraintViolation() const {
+    if (!IsActive() || !m_node || !m_body)
+        return ChVectorDynamic<>();
+
+    int nc = (c_x && m_constraint1.IsActive() ? 1 : 0) + (c_y && m_constraint2.IsActive() ? 1 : 0) + (c_z && m_constraint3.IsActive() ? 1 : 0);
+    if (nc == 0)
+        return ChVectorDynamic<>();
+
     ChMatrix33<> Arw(m_csys.rot >> m_body->GetRot());
     ChVector3d res = Arw.transpose() * (m_node->GetPos() - m_body->TransformPointLocalToParent(m_csys.pos));
-    ChVectorN<double, 3> C;
-    C(0) = res.x();
-    C(1) = res.y();
-    C(2) = res.z();
+
+    ChVectorDynamic<> C(nc);
+    int cnt = 0;
+    if (c_x && m_constraint1.IsActive()) {
+        C(cnt) = res.x();
+        cnt++;
+    }
+    if (c_y && m_constraint2.IsActive()) {
+        C(cnt) = res.y();
+        cnt++;
+    }
+    if (c_z && m_constraint3.IsActive()) {
+        C(cnt) = res.z();
+        cnt++;
+    }
     return C;
 }
 
