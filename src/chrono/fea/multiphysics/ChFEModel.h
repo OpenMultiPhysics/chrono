@@ -221,6 +221,8 @@ public:
         std::vector<std::unique_ptr<ChFieldData>> matpoints_data;
         std::vector<T_per_matpoint_aux>           matpoints_data_aux;
         std::vector<std::array<ChFieldDataState*, std::tuple_size_v<T_per_node> > > nodes_data;
+        ChMatrixDynamic<> M_cached;
+        bool M_cached_valid = false;
 
         // Delete copy constructor/assignment
         DataPerElement(const DataPerElement&) = delete;
@@ -228,9 +230,13 @@ public:
         // Define move constructor
         DataPerElement(DataPerElement&& other) noexcept
             : element_data(std::move(other.element_data)),
-            matpoints_data(std::move(other.matpoints_data)),
-            matpoints_data_aux(std::move(other.matpoints_data_aux)),
-            nodes_data(std::move(other.nodes_data)) {}
+              matpoints_data(std::move(other.matpoints_data)),
+              matpoints_data_aux(std::move(other.matpoints_data_aux)),
+              nodes_data(std::move(other.nodes_data)),
+              M_cached(std::move(other.M_cached)),
+              M_cached_valid(other.M_cached_valid) {
+            other.M_cached_valid = false;
+        }
         // Define move assignment
         DataPerElement& operator=(DataPerElement&& other) noexcept {
             if (this != &other) {
@@ -238,6 +244,9 @@ public:
                 matpoints_data = std::move(other.matpoints_data);
                 matpoints_data_aux = std::move(other.matpoints_data_aux);
                 nodes_data = std::move(other.nodes_data);
+                M_cached = std::move(other.M_cached);
+                M_cached_valid = other.M_cached_valid;
+                other.M_cached_valid = false;
             }
             return *this;
         }
@@ -336,6 +345,7 @@ public:
             if (KRMblock)
                 KRMblock->SetVariables(mvars);
 
+            mel.second.M_cached_valid = false;
             num_nodes += mel.first->GetNumNodes();
         }
         return true;
@@ -463,9 +473,21 @@ public:
         Md_i.setZero(numelcoords);
 
         // Pass through the computation of the consistent mass matrix (generic approach but inefficient)
-        ChMatrixDynamic<> M_consistent(numelcoords, numelcoords);
-
-        ElementComputeKRMmatrices(melement, data, M_consistent, 0, 0, 1);
+        ChMatrixDynamic<> M_buf;
+        const ChMatrixDynamic<>* M_ptr = nullptr;
+        if (this->HasConstantMassMatrix()) {
+            if (!data.M_cached_valid) {
+                data.M_cached.setZero(numelcoords, numelcoords);
+                ElementComputeKRMmatrices(melement, data, data.M_cached, 0, 0, 1);
+                data.M_cached_valid = true;
+            }
+            M_ptr = &data.M_cached;
+        } else {
+            M_buf.setZero(numelcoords, numelcoords);
+            ElementComputeKRMmatrices(melement, data, M_buf, 0, 0, 1);
+            M_ptr = &M_buf;
+        }
+        const ChMatrixDynamic<>& M_consistent = *M_ptr;
 
         // Calculate total mass (sum of all elements)
         double total_mass = M_consistent.sum();
@@ -546,6 +568,7 @@ public:
             mel_ptr->first->SetupInitial(this->GetSystem());
         }
 
+        InvalidateCachedMassMatrices();
         LumpPositionFieldMass();
     }
 
@@ -560,13 +583,26 @@ public:
                     if (auto pos_data = dynamic_cast<ChFieldDataPos3D*>(data))
                         pos_data->SetLumpedMass(0);
 
+        ChMatrixDynamic<> M_buf;
+        const bool cache_mass = this->HasConstantMassMatrix();
         for (auto* mel_ptr : this->element_order) {
             auto& mel = *mel_ptr;
             unsigned int num_nodes = mel.first->GetNumNodes();
             int num_coords = this->GetNumPerNodeCoordsVelLevel() * num_nodes;
-            ChMatrixDynamic<> M(num_coords, num_coords);
-            M.setZero();
-            this->ElementComputeKRMmatrices(mel.first, mel.second, M, 0, 0, 1);
+            const ChMatrixDynamic<>* M_ptr = nullptr;
+            if (cache_mass) {
+                if (!mel.second.M_cached_valid) {
+                    mel.second.M_cached.setZero(num_coords, num_coords);
+                    this->ElementComputeKRMmatrices(mel.first, mel.second, mel.second.M_cached, 0, 0, 1);
+                    mel.second.M_cached_valid = true;
+                }
+                M_ptr = &mel.second.M_cached;
+            } else {
+                M_buf.setZero(num_coords, num_coords);
+                this->ElementComputeKRMmatrices(mel.first, mel.second, M_buf, 0, 0, 1);
+                M_ptr = &M_buf;
+            }
+            const ChMatrixDynamic<>& M = *M_ptr;
 
             // Element coordinates are ordered by field, then by node
             unsigned int stride = 0;
@@ -791,27 +827,55 @@ public:
         }
 
         // loads on nodes connected by the elements of the model - here come the internal force vectors!!!
-        for (auto* mel_ptr : this->element_order) {
-            auto& mel = *mel_ptr;
-            ChVectorDynamic<> Fi; // will be resized and zeroed by ElementComputeInternalLoads
+        const int n_elems = static_cast<int>(this->element_order.size());
+        const int nthreads = this->GetSystem() ? static_cast<int>(this->GetSystem()->GetNumThreadsChrono()) : 1;
+        if (this->SupportsParallelAssembly() && n_elems >= 64 && nthreads > 1) {
+#pragma omp parallel num_threads(nthreads)
+            {
+                ChVectorDynamic<> Fi;  // reused per thread; resized and zeroed by ElementComputeInternalLoads
+#pragma omp for schedule(dynamic, 4) nowait
+                for (int ie = 0; ie < n_elems; ++ie) {
+                    auto& mel = *(this->element_order[ie]);
+                    ElementComputeInternalLoads(mel.first, mel.second, Fi);
 
-            //****COMPUTATIONAL OVERHEAD - compute all the F loads here
-            ElementComputeInternalLoads(mel.first, mel.second, Fi);
-
-            // Fi is contiguous, so must store sparsely in R, per each node and per each field of node
-            unsigned int stride = 0;
-            for (unsigned int i_field = 0; i_field < this->fields.size(); ++i_field) {
-                int nfield_coords = this->fields[i_field]->GetNumFieldCoordsVelLevel();
-                for (unsigned int i_node = 0; i_node < mel.first->GetNumNodes(); i_node++) {
-                    ChFieldDataState* mfielddata = mel.second.nodes_data[i_node][i_field];
-                    if (!mfielddata->IsFixed()) {
-                        R.segment(mfielddata->DataGetOffsetVelLevel(), nfield_coords) += c * Fi.segment(stride, nfield_coords);
+                    // Fi is contiguous, so must store sparsely in R, per each node and per each field of node
+                    unsigned int stride = 0;
+                    for (unsigned int i_field = 0; i_field < this->fields.size(); ++i_field) {
+                        int nfield_coords = this->fields[i_field]->GetNumFieldCoordsVelLevel();
+                        for (unsigned int i_node = 0; i_node < mel.first->GetNumNodes(); i_node++) {
+                            ChFieldDataState* mfielddata = mel.second.nodes_data[i_node][i_field];
+                            if (!mfielddata->IsFixed()) {
+                                const unsigned int vel_off = mfielddata->DataGetOffsetVelLevel();
+                                for (int k = 0; k < nfield_coords; ++k) {
+#pragma omp atomic
+                                    R(vel_off + k) += c * Fi(stride + k);
+                                }
+                            }
+                            stride += nfield_coords;
+                        }
                     }
-                    stride += nfield_coords;
                 }
             }
+        } else {
+            ChVectorDynamic<> Fi;  // reused across elements; resized and zeroed by ElementComputeInternalLoads
+            for (int ie = 0; ie < n_elems; ++ie) {
+                auto& mel = *(this->element_order[ie]);
+                ElementComputeInternalLoads(mel.first, mel.second, Fi);
 
-        }  // end loop on elements
+                // Fi is contiguous, so must store sparsely in R, per each node and per each field of node
+                unsigned int stride = 0;
+                for (unsigned int i_field = 0; i_field < this->fields.size(); ++i_field) {
+                    int nfield_coords = this->fields[i_field]->GetNumFieldCoordsVelLevel();
+                    for (unsigned int i_node = 0; i_node < mel.first->GetNumNodes(); i_node++) {
+                        ChFieldDataState* mfielddata = mel.second.nodes_data[i_node][i_field];
+                        if (!mfielddata->IsFixed()) {
+                            R.segment(mfielddata->DataGetOffsetVelLevel(), nfield_coords) += c * Fi.segment(stride, nfield_coords);
+                        }
+                        stride += nfield_coords;
+                    }
+                }
+            }  // end loop on elements
+        }
     }
 
     /// Takes the M*w  term,  multiplying mass by a vector, scale and adds to R at given offset:
@@ -838,17 +902,30 @@ public:
         }
 
         // M*w   caused by elements, where M is the mass matrix of the element
+        const bool cache_mass = this->HasConstantMassMatrix();
+        ChMatrixDynamic<> M_buf;
+        ChVectorDynamic<> W_i;
+        ChVectorDynamic<> R_i;
         for (auto* mel_ptr : this->element_order) {
             auto& mel = *mel_ptr;
 
             int numelcoords = this->GetNumPerNodeCoordsVelLevel() * mel.first->GetNumNodes();
 
-            // Possible computational inefficiency: compute the consistent M matrix 
-            ChMatrixDynamic<> M_i(numelcoords, numelcoords);
-            ElementComputeKRMmatrices(mel.first, mel.second, M_i, 0, 0, 1);
+            const ChMatrixDynamic<>* M_ptr = nullptr;
+            if (cache_mass) {
+                if (!mel.second.M_cached_valid) {
+                    mel.second.M_cached.setZero(numelcoords, numelcoords);
+                    ElementComputeKRMmatrices(mel.first, mel.second, mel.second.M_cached, 0, 0, 1);
+                    mel.second.M_cached_valid = true;
+                }
+                M_ptr = &mel.second.M_cached;
+            } else {
+                M_buf.setZero(numelcoords, numelcoords);
+                ElementComputeKRMmatrices(mel.first, mel.second, M_buf, 0, 0, 1);
+                M_ptr = &M_buf;
+            }
 
-            ChVectorDynamic<> W_i(numelcoords);
-            W_i.setZero();
+            W_i.setZero(numelcoords);
             // sparse w to contiguous W_i
             unsigned int stride = 0;
             for (unsigned int i_field = 0; i_field < this->fields.size(); ++i_field) {
@@ -862,6 +939,9 @@ public:
                 }
             }
 
+            R_i.resize(numelcoords);
+            R_i.noalias() = (*M_ptr) * W_i;
+
             // R_i = c*M_i*W_i is contiguous, so must store sparsely in R, per each node and per each field of node
             stride = 0;
             for (unsigned int i_field = 0; i_field < this->fields.size(); ++i_field) {
@@ -869,7 +949,7 @@ public:
                 for (unsigned int i_node = 0; i_node < mel.first->GetNumNodes(); i_node++) {
                     ChFieldDataState* mfielddata = mel.second.nodes_data[i_node][i_field];
                     if (!mfielddata->IsFixed()) {
-                        R.segment(mfielddata->DataGetOffsetVelLevel(), nfield_coords) += c * M_i.middleRows(stride, nfield_coords) * W_i;
+                        R.segment(mfielddata->DataGetOffsetVelLevel(), nfield_coords) += c * R_i.segment(stride, nfield_coords);
                     }
                     stride += nfield_coords;
                 }
@@ -986,11 +1066,12 @@ public:
 
 
     virtual void LoadKRMMatrices(double Kfactor, double Rfactor, double Mfactor) override {
-        for (auto* mel_ptr : this->element_order) {
-            auto& mel = *mel_ptr;
+        const int n_elems = static_cast<int>(this->element_order.size());
+        const int nthreads = this->GetSystem() ? static_cast<int>(this->GetSystem()->GetNumThreadsChrono()) : 1;
+#pragma omp parallel for schedule(dynamic, 4) num_threads(nthreads) if (this->SupportsParallelAssembly() && n_elems >= 64 && nthreads > 1)
+        for (int ie = 0; ie < n_elems; ++ie) {
+            auto& mel = *(this->element_order[ie]);
             if (mel.second.element_data.GetKRM()) {
-
-                //****COMPUTATIONAL OVERHEAD - compute all the tangent matrices here
                 ElementComputeKRMmatrices(mel.first,
                     mel.second,
                     mel.second.element_data.GetKRM()->GetMatrix(),
@@ -1008,6 +1089,18 @@ public:
     }
 
 protected:
+  /// Return true if element mass matrices depend only on reference geometry and material density.
+  virtual bool HasConstantMassMatrix() const { return false; }
+
+  /// Return true if ElementComputeInternalLoads and ElementComputeKRMmatrices are safe for concurrent per-element execution.
+  virtual bool SupportsParallelAssembly() const { return false; }
+
+  /// Invalidate cached per-element mass matrices (e.g. when lumping mode or density changes).
+  void InvalidateCachedMassMatrices() {
+      for (auto* mel_ptr : this->element_order) {
+          mel_ptr->second.M_cached_valid = false;
+      }
+  }
 
     // Children classes must implement this. 
     // The material is needed here to build the auxiliary per-material data.

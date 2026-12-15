@@ -186,8 +186,8 @@ void ChElementShellANCF_3423::ComputeKRMmatricesGlobal(ChMatrixRef H, double Kfa
     assert((H.rows() == GetNumCoordsPosLevel()) && (H.cols() == GetNumCoordsPosLevel()));
 
     // Calculate the linear combination Kfactor*[K] + Rfactor*[R]
-    if (Kfactor == 0 && Rfactor == 0) {
-        // Mass matrix only: the Jacobians of the internal forces are not needed
+    if (Kfactor == 0 && (Rfactor == 0 || m_Alpha == 0)) {
+        // Mass matrix only (or zero Jacobian when undamped and Kfactor == 0): the Jacobians are not needed
         m_JacobianMatrix.setZero();
     } else {
         // The Jacobians use the nodal coordinates, ANS strains and EAS Jacobians cached by ComputeInternalForces.

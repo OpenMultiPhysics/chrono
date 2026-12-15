@@ -184,66 +184,71 @@ void ChElementTetraCorot_4::UpdateRotation() {
 void ChElementTetraCorot_4::ComputeKRMmatricesGlobal(ChMatrixRef H, double Kfactor, double Rfactor, double Mfactor) {
     assert((H.rows() == 12) && (H.cols() == 12));
 
-    // warp the local stiffness matrix K in order to obtain global
-    // tangent stiffness CKCt:
-    ChMatrixDynamic<> CK(12, 12);
-    ChMatrixDynamic<> CKCt(12, 12);  // the global, corotated, K matrix
-    ChMatrixCorotation::ComputeCK(StiffnessMatrix, this->A, 4, CK);
-    ChMatrixCorotation::ComputeKCt(CK, this->A, 4, CKCt);
-
-    //// TEST SYMMETRIZE TO AVOID ROUNDOFF ASYMMETRY
-    for (int row = 0; row < CKCt.rows() - 1; ++row)
-        for (int col = row + 1; col < CKCt.cols(); ++col)
-            CKCt(row, col) = CKCt(col, row);
-
-    //// DEBUG
-    double max_err = 0;
-    int err_r = -1;
-    int err_c = -1;
-    for (int row = 0; row < StiffnessMatrix.rows(); ++row)
-        for (int col = 0; col < StiffnessMatrix.cols(); ++col) {
-            double diff = fabs(StiffnessMatrix(row, col) - StiffnessMatrix(col, row));
-            if (diff > max_err) {
-                max_err = diff;
-                err_r = row;
-                err_c = col;
-            }
-        }
-
-    if (max_err > 1e-10)
-        std::cerr << "NONSYMMETRIC local stiffness matrix! err " << max_err << " at " << err_r << "," << err_c
-                  << std::endl;
-
-    max_err = 0;
-    err_r = -1;
-    err_c = -1;
-    double maxval = 0;
-    for (int row = 0; row < CKCt.rows(); ++row)
-        for (int col = 0; col < CKCt.cols(); ++col) {
-            double diff = fabs(CKCt(row, col) - CKCt(col, row));
-            if (diff > max_err) {
-                max_err = diff;
-                err_r = row;
-                err_c = col;
-            }
-            if (CKCt(row, col) > maxval)
-                maxval = CKCt(row, col);
-        }
-
-    if (max_err > 1e-10)
-        std::cerr << "NONSYMMETRIC corotated matrix! err " << max_err << " at " << err_r << "," << err_c
-                  << ",   maxval=" << maxval << std::endl;
-
     // For K stiffness matrix and R damping matrix:
     double mkfactor = Kfactor + Rfactor * this->GetMaterial()->GetRayleighDampingBeta();
-    H = mkfactor * CKCt;
+    if (mkfactor != 0.0) {
+        // warp the local stiffness matrix K in order to obtain global
+        // tangent stiffness CKCt:
+        ChMatrixNM<double, 12, 12> CK;
+        ChMatrixNM<double, 12, 12> CKCt;  // the global, corotated, K matrix
+        ChMatrixCorotation::ComputeCK(StiffnessMatrix, this->A, 4, CK);
+        ChMatrixCorotation::ComputeKCt(CK, this->A, 4, CKCt);
+
+        //// TEST SYMMETRIZE TO AVOID ROUNDOFF ASYMMETRY
+        for (int row = 0; row < CKCt.rows() - 1; ++row)
+            for (int col = row + 1; col < CKCt.cols(); ++col)
+                CKCt(row, col) = CKCt(col, row);
+
+#ifndef NDEBUG
+        //// DEBUG
+        double max_err = 0;
+        int err_r = -1;
+        int err_c = -1;
+        for (int row = 0; row < StiffnessMatrix.rows(); ++row)
+            for (int col = 0; col < StiffnessMatrix.cols(); ++col) {
+                double diff = fabs(StiffnessMatrix(row, col) - StiffnessMatrix(col, row));
+                if (diff > max_err) {
+                    max_err = diff;
+                    err_r = row;
+                    err_c = col;
+                }
+            }
+
+        if (max_err > 1e-10)
+            std::cerr << "NONSYMMETRIC local stiffness matrix! err " << max_err << " at " << err_r << "," << err_c << std::endl;
+
+        max_err = 0;
+        err_r = -1;
+        err_c = -1;
+        double maxval = 0;
+        for (int row = 0; row < CKCt.rows(); ++row)
+            for (int col = 0; col < CKCt.cols(); ++col) {
+                double diff = fabs(CKCt(row, col) - CKCt(col, row));
+                if (diff > max_err) {
+                    max_err = diff;
+                    err_r = row;
+                    err_c = col;
+                }
+                if (CKCt(row, col) > maxval)
+                    maxval = CKCt(row, col);
+            }
+
+        if (max_err > 1e-10)
+            std::cerr << "NONSYMMETRIC corotated matrix! err " << max_err << " at " << err_r << "," << err_c << ",   maxval=" << maxval << std::endl;
+#endif
+
+        H = mkfactor * CKCt;
+    } else {
+        H.setZero();
+    }
 
     // For M mass matrix:
-    if (Mfactor || (Rfactor && this->Material->GetRayleighDampingAlpha())) {
+    double amfactor = Mfactor + Rfactor * this->Material->GetRayleighDampingAlpha();
+    if (amfactor != 0.0) {
         double lumped_node_mass = (this->GetVolume() * this->Material->GetDensity()) / 4.0;
+        double diag_mass = amfactor * lumped_node_mass;
         for (int id = 0; id < 12; id++) {
-            double amfactor = Mfactor + Rfactor * this->GetMaterial()->GetRayleighDampingAlpha();
-            H(id, id) += amfactor * lumped_node_mass;
+            H(id, id) += diag_mass;
         }
     }
     //// TODO  better per-node lumping, or 12x12 consistent mass matrix.

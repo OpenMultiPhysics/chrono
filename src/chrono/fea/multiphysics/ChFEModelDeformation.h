@@ -15,6 +15,7 @@
 #ifndef CHFEMODELDEFORMATION_H
 #define CHFEMODELDEFORMATION_H
 
+#include <array>
 #include <cmath>
 #include <vector>
 
@@ -40,8 +41,21 @@ namespace fea {
 
 class ChFieldDataAuxiliaryDeformation : public ChFieldDataNONE {
 public:
-    ChMatrix33d F;  /// deformation gradient tensor - can be used to plot Green-Lagrange etc. 
-    ChStressTensor<> S_pk2; /// stress as 2nd Piola-Kirchhoff stress tensor in Voigt notation
+  ChMatrix33d F;           /// deformation gradient tensor - can be used to plot Green-Lagrange etc.
+  ChStressTensor<> S_pk2;  /// stress as 2nd Piola-Kirchhoff stress tensor in Voigt notation
+  ChMatrix33d l;           /// spatial velocity gradient associated with cached S_pk2
+  bool has_S = false;
+
+  double ref_s = 0.0;
+  ChVector3d ref_eta;
+  ChMatrix33d ref_J_X_inv;
+  ChRowVectorDynamic<> ref_N;
+  ChMatrixDynamic<> ref_dNde;
+  ChMatrixDynamic<> ref_dNdX;
+  ChRowVectorN<double, 8> ref_N_8;
+  ChMatrixNM<double, 3, 8> ref_dNde_8;
+  ChMatrixNM<double, 3, 8> ref_dNdX_8;
+  bool ref_valid = false;
 };
 
 
@@ -84,12 +98,34 @@ public:
 
     // INTERFACES
 
+    virtual bool InitialDataSetup() override {
+        if (!this->Base::InitialDataSetup())
+            return false;
+        for (auto* mel_ptr : this->element_order) {
+            PrecomputeElementReferenceKinematics(mel_ptr->first, mel_ptr->second);
+        }
+        return true;
+    }
+
     /// Computes the internal loads Fi for a given finite element.
     /// Uses Simo-Taylor / F-bar mean-dilatation (Q1P0) for ChFieldElementHexahedron8 when enabled
     /// (with multi-point quadrature) to avoid volumetric locking in near-incompressible regimes.
     virtual void ElementComputeInternalLoads(std::shared_ptr<ChFieldElement> melement, DataPerElement& data, ChVectorDynamic<>& Fi) override {
-        if (mean_dilatation && melement->GetNumMaterialPoints() > 1 && dynamic_cast<const ChFieldElementHexahedron8*>(melement.get())) {
+        const int numpoints = melement->GetNumMaterialPoints();
+        if (static_cast<int>(data.matpoints_data_aux.size()) == numpoints && numpoints > 0 && !data.matpoints_data_aux[0].ref_valid) {
+            PrecomputeElementReferenceKinematics(melement, data);
+        }
+        if (mean_dilatation && numpoints > 1 && dynamic_cast<const ChFieldElementHexahedron8*>(melement.get())) {
             ElementComputeInternalLoadsMeanDilatation(melement, data, Fi);
+            return;
+        }
+        if (static_cast<int>(data.matpoints_data_aux.size()) == numpoints) {
+            const int numelcoords = this->GetNumPerNodeCoordsVelLevel() * melement->GetNumNodes();
+            Fi.setZero(numelcoords);
+            for (int i_point = 0; i_point < numpoints; ++i_point) {
+                auto& aux = data.matpoints_data_aux[i_point];
+                PointComputeInternalLoads(melement, data, i_point, aux.ref_eta, aux.ref_s, Fi);
+            }
             return;
         }
         this->Base::ElementComputeInternalLoads(melement, data, Fi);
@@ -99,8 +135,36 @@ public:
     /// Uses the symmetric consistent F-bar tangent for ChFieldElementHexahedron8 when mean-dilatation is enabled.
     virtual void ElementComputeKRMmatrices(std::shared_ptr<ChFieldElement> melement, DataPerElement& data, ChMatrixRef H, double Kfactor, double Rfactor = 0, double Mfactor = 0)
         override {
-        if (mean_dilatation && (Kfactor != 0 || Rfactor != 0) && melement->GetNumMaterialPoints() > 1 && dynamic_cast<const ChFieldElementHexahedron8*>(melement.get())) {
+        if (Kfactor == 0 && Rfactor == 0) {
+            if (Mfactor == 0) {
+                H.setZero();
+                return;
+            }
+            if (data.M_cached_valid) {
+                H = Mfactor * data.M_cached;
+                return;
+            }
+        }
+        const int numpoints = melement->GetNumMaterialPoints();
+        if (static_cast<int>(data.matpoints_data_aux.size()) == numpoints && numpoints > 0 && !data.matpoints_data_aux[0].ref_valid) {
+            PrecomputeElementReferenceKinematics(melement, data);
+        }
+        if (mean_dilatation && (Kfactor != 0 || Rfactor != 0) && numpoints > 1 && dynamic_cast<const ChFieldElementHexahedron8*>(melement.get())) {
             ElementComputeKRMmatricesMeanDilatation(melement, data, H, Kfactor, Rfactor, Mfactor);
+            return;
+        }
+        if (static_cast<int>(data.matpoints_data_aux.size()) == numpoints) {
+            H.setZero();
+            const bool use_cached_M = (Mfactor != 0.0 && data.M_cached_valid);
+            const double m_scale = use_cached_M ? 0.0 : Mfactor;
+            for (int i_point = 0; i_point < numpoints; ++i_point) {
+                auto& aux = data.matpoints_data_aux[i_point];
+                const double s = aux.ref_s;
+                PointComputeKRMmatrices(melement, data, i_point, aux.ref_eta, H, Kfactor * s, Rfactor * s, m_scale * s);
+            }
+            if (use_cached_M) {
+                H.noalias() += Mfactor * data.M_cached;
+            }
             return;
         }
         this->Base::ElementComputeKRMmatrices(melement, data, H, Kfactor, Rfactor, Mfactor);
@@ -115,40 +179,79 @@ public:
         const double s,
         ChVectorDynamic<>& Fi
     ) override {
-        // Compute shape functions N at eta, and their material derivatives
-        ChMatrixDynamic<> dNdX;
-        ChRowVectorDynamic<> N;
-        melement->ComputedNdX(eta, dNdX);
-        melement->ComputeN(eta, N);
+        const int num_nodes = static_cast<int>(melement->GetNumNodes());
+        const bool has_aux = (i_point < static_cast<int>(data.matpoints_data_aux.size()));
+        const bool use_cached = has_aux && data.matpoints_data_aux[i_point].ref_valid;
+        const bool need_vel_grad = material->IsSpatialVelocityGradientNeeded();
 
-        // Compute the matrix  x_hh = [x1|x2|x3|x4..] with discrete values of spatial positions at nodes
-        ChMatrixDynamic<> x_hh(3, melement->GetNumNodes());
+        if (num_nodes <= 8 && use_cached) {
+            auto& aux = data.matpoints_data_aux[i_point];
+            ChMatrixNM<double, 3, 8> x_hh;
+            for (int a = 0; a < num_nodes; ++a)
+                x_hh.col(a) = data.nodes_data[a][0]->State();
+
+            auto x_sub = x_hh.leftCols(num_nodes);
+            auto dNde_sub = aux.ref_dNde_8.leftCols(num_nodes);
+            auto dNdX_sub = aux.ref_dNdX_8.leftCols(num_nodes);
+
+            ChMatrix33d J_x = x_sub * dNde_sub.transpose();
+            ChMatrix33d F = J_x * aux.ref_J_X_inv;
+
+            ChMatrix33d l;
+            ChMatrix33d* a_l = nullptr;
+            if (need_vel_grad) {
+                ChMatrixNM<double, 3, 8> dot_x_hh;
+                for (int a = 0; a < num_nodes; ++a)
+                    dot_x_hh.col(a) = data.nodes_data[a][0]->StateDt();
+                l = dot_x_hh.leftCols(num_nodes) * dNde_sub.transpose() * J_x.inverse();
+                a_l = &l;
+            }
+
+            ChStressTensor<> S_pk2;
+            material->ComputeStress(S_pk2, F, a_l, data.matpoints_data.size() ? data.matpoints_data[i_point].get() : nullptr, &data.element_data);
+
+            ChMatrixNM<double, 6, 24> B;
+            auto B_sub = B.leftCols(3 * num_nodes);
+            ComputeBImpl(B_sub, dNdX_sub, F);
+            Fi.noalias() -= (B_sub.transpose() * S_pk2) * s;
+
+            aux.F = F;
+            aux.S_pk2 = S_pk2;
+            if (need_vel_grad)
+                aux.l = l;
+            aux.has_S = true;
+            return;
+        }
+
+        // Fallback for general elements or uncached reference kinematics
+        ChMatrixDynamic<> dNdX;
+        ChMatrixDynamic<> dNde;
+        ChMatrix33d J_X_inv;
+        if (use_cached) {
+            dNdX = data.matpoints_data_aux[i_point].ref_dNdX;
+            dNde = data.matpoints_data_aux[i_point].ref_dNde;
+            J_X_inv = data.matpoints_data_aux[i_point].ref_J_X_inv;
+        } else {
+            melement->ComputedNdX(eta, dNdX);
+            melement->ComputedNde(eta, dNde);
+            melement->ComputeJinv(eta, J_X_inv);
+        }
+
+        ChMatrixDynamic<> x_hh(3, num_nodes);
         this->GetFieldPackedStateBlock(melement, data, x_hh, 0);
 
-        ChMatrixDynamic<> dNde;
-        melement->ComputedNde(eta, dNde);
-
-        // F deformation tensor = J_x * J_X^{-1}
-        //   J_X: already available via element->ComputeJ()
-        //   J_x: compute via   [x1|x2|x3|x4..]*dNde'
-
-        ChMatrix33d J_X_inv;
-        melement->ComputeJinv(eta, J_X_inv);
-
         ChMatrix33d J_x = x_hh * dNde.transpose();
-
         ChMatrix33d F = J_x * J_X_inv;
 
         ChMatrix33d l;
         ChMatrix33d* a_l = nullptr;
-        if (material->IsSpatialVelocityGradientNeeded()) {
-            ChMatrixDynamic<> dot_x_hh(3, melement->GetNumNodes());
-            this->GetFieldPackedStateBlockDt(melement, data, dot_x_hh, 0); // dot_x_hh = [v1 | v2 | v3 | v4..]
+        if (need_vel_grad) {
+            ChMatrixDynamic<> dot_x_hh(3, num_nodes);
+            this->GetFieldPackedStateBlockDt(melement, data, dot_x_hh, 0);
             l = dot_x_hh * dNde.transpose() * J_x.inverse();
             a_l = &l;
         }
 
-        // Compute  2nd Piola-Kirchhoff tensor S_pk2 in Voigt notation using the constitutive relation of material
         ChStressTensor<> S_pk2;
         material->ComputeStress(S_pk2,
             F,
@@ -156,17 +259,18 @@ public:
             data.matpoints_data.size() ? data.matpoints_data[i_point].get() : nullptr,
             &data.element_data);
 
-        ChMatrixDynamic<> B(6, 3 * melement->GetNumNodes());
-        ChFEModelDeformation::ComputeB(B, dNdX, F);
+        ChMatrixDynamic<> B(6, 3 * num_nodes);
+        ComputeBImpl(B, dNdX, F);
 
-        // We have:             Fi = - sum (B' * S * w * |J|)
-        // so here we compute  Fi += - B' * S * s
-        Fi += -(B.transpose() * S_pk2) * s;
+        Fi.noalias() -= (B.transpose() * S_pk2) * s;
 
-        // Store auxiliary data in material point data (ex. for postprocessing). This is 
-        // the F tensor in ChFieldDataAuxiliaryDeformation, the auxiliary data per each quadrature point required by model.
-        data.matpoints_data_aux[i_point].F = F;
-        data.matpoints_data_aux[i_point].S_pk2 = S_pk2;
+        if (has_aux) {
+            data.matpoints_data_aux[i_point].F = F;
+            data.matpoints_data_aux[i_point].S_pk2 = S_pk2;
+            if (need_vel_grad)
+                data.matpoints_data_aux[i_point].l = l;
+            data.matpoints_data_aux[i_point].has_S = true;
+        }
     }
 
     /// Sets matrix H = Mfactor*M + Rfactor*dFi/dv + Kfactor*dFi/dx, as scaled sum of the tangent matrices M,R,K,:
@@ -181,32 +285,118 @@ public:
         double Rpfactor = 0,
         double Mpfactor = 0
     ) override {
+        const int num_nodes = static_cast<int>(melement->GetNumNodes());
+        const bool has_aux = (i_point < static_cast<int>(data.matpoints_data_aux.size()));
+        const bool use_cached = has_aux && data.matpoints_data_aux[i_point].ref_valid;
+        const bool need_vel_grad = material->IsSpatialVelocityGradientNeeded();
+
+        if (num_nodes <= 8 && use_cached) {
+            auto& aux = data.matpoints_data_aux[i_point];
+            auto dNde_sub = aux.ref_dNde_8.leftCols(num_nodes);
+            auto dNdX_sub = aux.ref_dNdX_8.leftCols(num_nodes);
+            auto N_sub = aux.ref_N_8.leftCols(num_nodes);
+
+            if (Kpfactor || Rpfactor) {
+                ChMatrixNM<double, 3, 8> x_hh;
+                for (int a = 0; a < num_nodes; ++a)
+                    x_hh.col(a) = data.nodes_data[a][0]->State();
+
+                ChMatrix33d J_x = x_hh.leftCols(num_nodes) * dNde_sub.transpose();
+                ChMatrix33d F = J_x * aux.ref_J_X_inv;
+
+                ChMatrix33d l;
+                ChMatrix33d* a_l = nullptr;
+                ChMatrix66<double> C;
+                ChMatrix66<double> D;
+                ChMatrix66<double>* a_D = Rpfactor ? &D : nullptr;
+
+                if (need_vel_grad) {
+                    ChMatrixNM<double, 3, 8> dot_x_hh;
+                    for (int a = 0; a < num_nodes; ++a)
+                        dot_x_hh.col(a) = data.nodes_data[a][0]->StateDt();
+                    l = dot_x_hh.leftCols(num_nodes) * dNde_sub.transpose() * J_x.inverse();
+                    a_l = &l;
+                }
+
+                ChFieldData* mp_data = data.matpoints_data.size() ? data.matpoints_data[i_point].get() : nullptr;
+                this->material->ComputeTangentModulus(C, a_D, F, a_l, mp_data, &data.element_data);
+
+                ChMatrixNM<double, 6, 24> B;
+                auto B_sub = B.leftCols(3 * num_nodes);
+                ComputeBImpl(B_sub, dNdX_sub, F);
+
+                if (Kpfactor) {
+                    H.noalias() += Kpfactor * (B_sub.transpose() * C * B_sub);
+
+                    ChStressTensor<> S_pk2;
+                    if (aux.has_S && (aux.F.array() == F.array()).all() && (!need_vel_grad || (aux.l.array() == l.array()).all())) {
+                        S_pk2 = aux.S_pk2;
+                    } else {
+                        material->ComputeStress(S_pk2, F, a_l, mp_data, &data.element_data);
+                        aux.F = F;
+                        aux.S_pk2 = S_pk2;
+                        if (need_vel_grad)
+                            aux.l = l;
+                        aux.has_S = true;
+                    }
+                    ChMatrix33d S;
+                    S_pk2.ConvertToMatrix(S);
+                    ChMatrixNM<double, 8, 8> G;
+                    G.topLeftCorner(num_nodes, num_nodes).noalias() = dNdX_sub.transpose() * S * dNdX_sub;
+                    for (int i = 0; i < num_nodes; i++) {
+                        for (int j = 0; j < num_nodes; j++) {
+                            const double g_ij = Kpfactor * G(i, j);
+                            H(3 * i + 0, 3 * j + 0) += g_ij;
+                            H(3 * i + 1, 3 * j + 1) += g_ij;
+                            H(3 * i + 2, 3 * j + 2) += g_ij;
+                        }
+                    }
+                }
+
+                if (Rpfactor)
+                    H.noalias() += Rpfactor * (B_sub.transpose() * D * B_sub);
+            }
+
+            if (Mpfactor) {
+                const double scalar_factor = Mpfactor * this->material->GetDensity();
+                for (int i = 0; i < num_nodes; i++) {
+                    const int row_start = i * 3;
+                    const double s_Ni = scalar_factor * N_sub(i);
+                    for (int j = 0; j < num_nodes; j++) {
+                        const double scalar_entry = s_Ni * N_sub(j);
+                        const int col_start = (lumped_mass ? i : j) * 3;
+                        H(row_start, col_start) += scalar_entry;
+                        H(row_start + 1, col_start + 1) += scalar_entry;
+                        H(row_start + 2, col_start + 2) += scalar_entry;
+                    }
+                }
+            }
+            return;
+        }
+
+        // Fallback for general elements or uncached reference kinematics
         ChMatrixDynamic<> dNdX;
         ChRowVectorDynamic<> N;
-        melement->ComputedNdX(eta, dNdX);
-        melement->ComputeN(eta, N);
-
-        ChMatrixDynamic<> x_hh(3, melement->GetNumNodes());   // x_hh = [x1 | x2 | x3 | x4..]
-        this->GetFieldPackedStateBlock(melement, data, x_hh, 0);
-
         ChMatrixDynamic<> dNde;
-        melement->ComputedNde(eta, dNde);
-
-        // F deformation tensor = J_x * J_X^{-1}
-        //   J_X: already available via element->ComputeJ()
-        //   J_x: compute via   [x1|x2|x3|x4..]*dNde'
-
         ChMatrix33d J_X_inv;
-        melement->ComputeJinv(eta, J_X_inv);
+        if (use_cached) {
+            dNdX = data.matpoints_data_aux[i_point].ref_dNdX;
+            N = data.matpoints_data_aux[i_point].ref_N;
+            dNde = data.matpoints_data_aux[i_point].ref_dNde;
+            J_X_inv = data.matpoints_data_aux[i_point].ref_J_X_inv;
+        } else {
+            melement->ComputedNdX(eta, dNdX);
+            melement->ComputeN(eta, N);
+            melement->ComputedNde(eta, dNde);
+            melement->ComputeJinv(eta, J_X_inv);
+        }
 
-        ChMatrix33d J_x = x_hh * dNde.transpose();
-
-        ChMatrix33d F = J_x * J_X_inv;
-
-
-        // K  matrix 
-        // K = sum (B' * C * B  * w * |J|)  
         if (Kpfactor || Rpfactor) {
+            ChMatrixDynamic<> x_hh(3, num_nodes);
+            this->GetFieldPackedStateBlock(melement, data, x_hh, 0);
+
+            ChMatrix33d J_x = x_hh * dNde.transpose();
+            ChMatrix33d F = J_x * J_X_inv;
 
             ChMatrix33d l;
             ChMatrix33d* a_l = nullptr;
@@ -214,33 +404,38 @@ public:
             ChMatrix66<double> D;
             ChMatrix66<double>* a_D = nullptr;
 
-            if (material->IsSpatialVelocityGradientNeeded()) {
-                ChMatrixDynamic<> dot_x_hh(3, melement->GetNumNodes());
-                this->GetFieldPackedStateBlockDt(melement, data, dot_x_hh, 0);  // dot_x_hh = [v1 | v2 | v3 | v4..]
+            if (need_vel_grad) {
+                ChMatrixDynamic<> dot_x_hh(3, num_nodes);
+                this->GetFieldPackedStateBlockDt(melement, data, dot_x_hh, 0);
                 l = dot_x_hh * dNde.transpose() * J_x.inverse();
                 a_l = &l;
             }
             if (Rpfactor)
                 a_D = &D;
 
-            // Compute tangent modulus C (assumed: dS=[C]dE with P  2nd Piola-Kirchhoff, E Green-Lagrange)
-            // and, in case of viscosity etc, also the damping tangent D (assumed: dS=[D]dE_dot)
-            this->material->ComputeTangentModulus(C, a_D,
-                F,
-                a_l,
-                data.matpoints_data.size() ? data.matpoints_data[i_point].get() : nullptr,
-                &data.element_data);
+            ChFieldData* mp_data = data.matpoints_data.size() ? data.matpoints_data[i_point].get() : nullptr;
+            this->material->ComputeTangentModulus(C, a_D, F, a_l, mp_data, &data.element_data);
 
-            ChMatrixDynamic<> B(6, 3 * melement->GetNumNodes());
-            ChFEModelDeformation::ComputeB(B, dNdX, F);
+            ChMatrixDynamic<> B(6, 3 * num_nodes);
+            ComputeBImpl(B, dNdX, F);
 
             H += Kpfactor * (B.transpose() * C * B);
 
-            // Geometric (initial stress) stiffness, from the dependence of B on F in Fi = - sum (B' * S * w * |J|):
-            // K_geo = (dN_i/dX' * S * dN_j/dX) * I for the nodes i, j, with S at the same F as the internal loads.
             if (Kpfactor) {
                 ChStressTensor<> S_pk2;
-                material->ComputeStress(S_pk2, F, a_l, data.matpoints_data.size() ? data.matpoints_data[i_point].get() : nullptr, &data.element_data);
+                if (has_aux && data.matpoints_data_aux[i_point].has_S && (data.matpoints_data_aux[i_point].F.array() == F.array()).all() &&
+                    (!need_vel_grad || (data.matpoints_data_aux[i_point].l.array() == l.array()).all())) {
+                    S_pk2 = data.matpoints_data_aux[i_point].S_pk2;
+                } else {
+                    material->ComputeStress(S_pk2, F, a_l, mp_data, &data.element_data);
+                    if (has_aux) {
+                        data.matpoints_data_aux[i_point].F = F;
+                        data.matpoints_data_aux[i_point].S_pk2 = S_pk2;
+                        if (need_vel_grad)
+                            data.matpoints_data_aux[i_point].l = l;
+                        data.matpoints_data_aux[i_point].has_S = true;
+                    }
+                }
                 ChMatrix33d S;
                 S_pk2.ConvertToMatrix(S);
                 ChMatrixDynamic<> G = dNdX.transpose() * S * dNdX;
@@ -254,27 +449,18 @@ public:
                 H += Rpfactor * (B.transpose() * D * B);
         }
 
-        // M  matrix : consistent mass matrix:   
-        // M = sum (N' * rho * N * w * |J|)
         if (Mpfactor) {
-            // If we had the "3 rows" form of the shape function matrix, say N_ where N_=[N(1)*I, N(2)*I, ], it would be
-            //   M = sum (N_' * rho * N_ * w * |J|)     that is simply:
-            //   H += (Mpfactor * this->material->GetDensity()) * (N_.transpose() * N_);
-            // But the N_ matrix would be very sparse, so to speedup computation we unroll it and do:
             double scalar_factor = Mpfactor * this->material->GetDensity();
             for (int i = 0; i < N.cols(); i++) {
                 for (int j = 0; j < N.cols(); j++) {
-                    // Compute the scalar entry for the 8x8 scalar mass matrix
                     double scalar_entry = scalar_factor * N(i) * N(j);
                     int row_start = i * 3;
-                    // with lumped mass, the row sums of the consistent mass matrix go to the diagonal
                     int col_start = (lumped_mass ? i : j) * 3;
-                    H(row_start, col_start) += scalar_entry; // xx
-                    H(row_start + 1, col_start + 1) += scalar_entry; // yy  
-                    H(row_start + 2, col_start + 2) += scalar_entry; // zz
+                    H(row_start, col_start) += scalar_entry;
+                    H(row_start + 1, col_start + 1) += scalar_entry;
+                    H(row_start + 2, col_start + 2) += scalar_entry;
                 }
             }
-
         }
     }
 
@@ -289,6 +475,8 @@ public:
             data.matpoints_data.size() ? data.matpoints_data[i_point].get() : nullptr,
             &data.element_data,
             time);
+        if (i_point < static_cast<int>(data.matpoints_data_aux.size()))
+            data.matpoints_data_aux[i_point].has_S = false;
     }
 
     //
@@ -367,7 +555,12 @@ public:
     /// refinement). The lumped matrix has a lower highest frequency, as needed e.g. by explicit penalty contacts.
     /// The row sums are positive for elements with non-negative shape functions, such as the linear
     /// ChFieldElementTetrahedron4 and ChFieldElementHexahedron8, not for higher-order elements.
-    void SetLumpedMass(bool lumped) { lumped_mass = lumped; }
+    void SetLumpedMass(bool lumped) {
+        if (lumped_mass != lumped) {
+            lumped_mass = lumped;
+            this->InvalidateCachedMassMatrices();
+        }
+    }
 
     /// Tell if this model uses a lumped (diagonal) mass matrix.
     bool UsingLumpedMass() const { return lumped_mass; }
@@ -441,102 +634,181 @@ public:
 
     /// Utility: Compute  B as in  dE = B dx  where dE is variation in Green Lagrange strain (Voigt notation)
     /// and dx is the variation in spatial node coordinates (also works as  dE = B du  with du variation in displacements)
-    static void ComputeB(ChMatrixRef B, ChMatrixConstRef dNdX, ChMatrixConstRef F) {
-        B.resize(6, 3 * dNdX.cols());
-        B.setZero();
-        for (int i = 0; i < dNdX.cols(); ++i) {
-            // g = ∇₀ N_i = J_X⁻¹ ∇_ξ N_i = dNdX(:, i)
-            //                          g₁* [F₁₁, F₂₁, F₃₁]
-            B.block<1, 3>(0, i * 3) = dNdX(0, i) * F.block<3, 1>(0, 0).transpose();
-            //                          g₂* [F₁₂, F₂₂, F₃₂]
-            B.block<1, 3>(1, i * 3) = dNdX(1, i) * F.block<3, 1>(0, 1).transpose();
-            //                          g₃* [F₁₃, F₂₃, F₃₃]
-            B.block<1, 3>(2, i * 3) = dNdX(2, i) * F.block<3, 1>(0, 2).transpose();
-            //                          g₂* [F₁₃, F₂₃, F₃₃]                             + g₃ * [F₁₂, F₂₂, F₃₂]
-            B.block<1, 3>(3, i * 3) = dNdX(1, i) * F.block<3, 1>(0, 2).transpose() + dNdX(2, i) * F.block<3, 1>(0, 1).transpose();
-            //                          g₁* [F₁₃, F₂₃, F₃₃]                             + g₃ * [F₁₁, F₂₁, F₃₁]
-            B.block<1, 3>(4, i * 3) = dNdX(0, i) * F.block<3, 1>(0, 2).transpose() + dNdX(2, i) * F.block<3, 1>(0, 0).transpose();
-            //                          g₁* [F₁₂, F₂₂, F₃₂]                             + g₂ * [F₁₁, F₂₁, F₃₁]
-            B.block<1, 3>(5, i * 3) = dNdX(0, i) * F.block<3, 1>(0, 1).transpose() + dNdX(1, i) * F.block<3, 1>(0, 0).transpose();
+    template <typename DerivedB, typename DerivedD, typename DerivedF>
+    static void ComputeBImpl(Eigen::MatrixBase<DerivedB>& B, const Eigen::MatrixBase<DerivedD>& dNdX, const Eigen::MatrixBase<DerivedF>& F) {
+        const double F00 = F(0, 0), F10 = F(1, 0), F20 = F(2, 0);
+        const double F01 = F(0, 1), F11 = F(1, 1), F21 = F(2, 1);
+        const double F02 = F(0, 2), F12 = F(1, 2), F22 = F(2, 2);
+        const Eigen::Index n = dNdX.cols();
+        for (Eigen::Index i = 0; i < n; ++i) {
+            const double g0 = dNdX(0, i);
+            const double g1 = dNdX(1, i);
+            const double g2 = dNdX(2, i);
+            const Eigen::Index c = i * 3;
+            B(0, c + 0) = g0 * F00;
+            B(0, c + 1) = g0 * F10;
+            B(0, c + 2) = g0 * F20;
+
+            B(1, c + 0) = g1 * F01;
+            B(1, c + 1) = g1 * F11;
+            B(1, c + 2) = g1 * F21;
+
+            B(2, c + 0) = g2 * F02;
+            B(2, c + 1) = g2 * F12;
+            B(2, c + 2) = g2 * F22;
+
+            B(3, c + 0) = g1 * F02 + g2 * F01;
+            B(3, c + 1) = g1 * F12 + g2 * F11;
+            B(3, c + 2) = g1 * F22 + g2 * F21;
+
+            B(4, c + 0) = g0 * F02 + g2 * F00;
+            B(4, c + 1) = g0 * F12 + g2 * F10;
+            B(4, c + 2) = g0 * F22 + g2 * F20;
+
+            B(5, c + 0) = g0 * F01 + g1 * F00;
+            B(5, c + 1) = g0 * F11 + g1 * F10;
+            B(5, c + 2) = g0 * F21 + g1 * F20;
         }
     }
 
-protected:
-  struct MeanDilatationPoint {
-      double s;
-      double J;
-      double alpha2;
-      ChRowVectorDynamic<> N;
-      ChMatrixDynamic<> dNdX;
-      ChMatrix33d F;
-      ChMatrix33d F_bar;
-      ChMatrix33d C_bar;
-      ChMatrix33d l_q;
-      ChMatrix33d l_bar;
-      ChMatrixDynamic<> m_q;
-      ChVectorDynamic<> h_q;
-      ChVectorDynamic<> u_q;
-      ChMatrixDynamic<> B_q;
-      ChMatrixDynamic<> B_bar;
-  };
+    static void ComputeB(ChMatrixRef B, ChMatrixConstRef dNdX, ChMatrixConstRef F) {
+        if (B.rows() != 6 || B.cols() != 3 * dNdX.cols())
+            B.resize(6, 3 * dNdX.cols());
+        ComputeBImpl(B, dNdX, F);
+    }
 
-  void ComputeMeanDilatationKinematics(std::shared_ptr<ChFieldElement> melement,
-                                       DataPerElement& data,
-                                       bool need_vel_grad,
-                                       bool need_mass_N,
-                                       std::vector<MeanDilatationPoint>& pts,
-                                       double& V0,
-                                       double& J_bar,
-                                       ChVectorDynamic<>& h_bar) {
+protected:
+  virtual bool HasConstantMassMatrix() const override { return true; }
+  virtual bool SupportsParallelAssembly() const override { return true; }
+
+  void PrecomputeElementReferenceKinematics(std::shared_ptr<ChFieldElement> melement, DataPerElement& data) {
       const int quadorder = melement->GetQuadratureOrder();
       const int numpoints = melement->GetNumMaterialPoints();
       const int num_nodes = static_cast<int>(melement->GetNumNodes());
+      if (static_cast<int>(data.matpoints_data_aux.size()) != numpoints)
+          return;
+
+      ChMatrix33d J_X;
+      ChVector3d eta;
+      double weight = 0.0;
+      for (int q = 0; q < numpoints; ++q) {
+          auto& aux = data.matpoints_data_aux[q];
+          melement->GetMaterialPointWeight(quadorder, q, weight, eta);
+          const double det_J_X = melement->ComputeJ(eta, J_X);
+          melement->ComputeJinv(eta, aux.ref_J_X_inv);
+          melement->ComputedNde(eta, aux.ref_dNde);
+          melement->ComputeN(eta, aux.ref_N);
+          aux.ref_eta = eta;
+          aux.ref_s = weight * det_J_X;
+          aux.ref_dNdX = aux.ref_J_X_inv.transpose() * aux.ref_dNde;
+          if (num_nodes <= 8) {
+              aux.ref_N_8.leftCols(num_nodes) = aux.ref_N;
+              aux.ref_dNde_8.leftCols(num_nodes) = aux.ref_dNde;
+              aux.ref_dNdX_8.leftCols(num_nodes) = aux.ref_dNdX;
+          }
+          aux.has_S = false;
+          aux.ref_valid = true;
+      }
+  }
+
+  template <int N_NODES>
+  struct MeanDilatationTypes {
+      static constexpr int N_COORDS = (N_NODES == Eigen::Dynamic) ? Eigen::Dynamic : 3 * N_NODES;
+      using Mat3N = Eigen::Matrix<double, 3, N_NODES, Eigen::RowMajor>;
+      using Vec3N = Eigen::Matrix<double, N_COORDS, 1, Eigen::ColMajor>;
+      using Mat6x3N = Eigen::Matrix<double, 6, N_COORDS, Eigen::RowMajor>;
+      using Mat3Nx3N = Eigen::Matrix<double, N_COORDS, N_COORDS, Eigen::RowMajor>;
+      using MatNN = Eigen::Matrix<double, N_NODES, N_NODES, Eigen::RowMajor>;
+
+      struct Point {
+          double s;
+          double J;
+          double alpha2;
+          ChMatrix33d F;
+          ChMatrix33d F_bar;
+          ChMatrix33d C_bar;
+          ChMatrix33d l_q;
+          ChMatrix33d l_bar;
+          Mat3N m_q;
+          Vec3N h_q;
+          Vec3N u_q;
+          Mat6x3N B_q;
+          Mat6x3N B_bar;
+      };
+  };
+
+  template <int N_NODES, typename PtsArray>
+  void ComputeMeanDilatationKinematicsImpl(std::shared_ptr<ChFieldElement> melement,
+                                           DataPerElement& data,
+                                           bool need_vel_grad,
+                                           PtsArray& pts,
+                                           double& V0,
+                                           double& J_bar,
+                                           typename MeanDilatationTypes<N_NODES>::Vec3N& h_bar) {
+      using Mat3N = typename MeanDilatationTypes<N_NODES>::Mat3N;
+
+      const int numpoints = melement->GetNumMaterialPoints();
+      const int num_nodes = (N_NODES == Eigen::Dynamic) ? static_cast<int>(melement->GetNumNodes()) : N_NODES;
       const int numelcoords = 3 * num_nodes;
 
-      ChMatrixDynamic<> x_hh(3, num_nodes);
-      this->GetFieldPackedStateBlock(melement, data, x_hh, 0);
-
-      ChMatrixDynamic<> dot_x_hh;
+      Mat3N x_hh;
+      Mat3N dot_x_hh;
+      if constexpr (N_NODES == Eigen::Dynamic) {
+          x_hh.resize(3, num_nodes);
+          if (need_vel_grad)
+              dot_x_hh.resize(3, num_nodes);
+      }
+      for (int a = 0; a < num_nodes; ++a)
+          x_hh.col(a) = data.nodes_data[a][0]->State();
       if (need_vel_grad) {
-          dot_x_hh.resize(3, num_nodes);
-          this->GetFieldPackedStateBlockDt(melement, data, dot_x_hh, 0);
+          for (int a = 0; a < num_nodes; ++a)
+              dot_x_hh.col(a) = data.nodes_data[a][0]->StateDt();
       }
 
-      pts.resize(numpoints);
       V0 = 0.0;
       double V_def = 0.0;
       double V_dot = 0.0;
       h_bar.setZero(numelcoords);
 
-      ChMatrixDynamic<> dNde;
-      ChMatrix33d J_X_inv;
-      ChVector3d eta;
-      double weight = 0.0;
-
       for (int q = 0; q < numpoints; ++q) {
-          MeanDilatationPoint& pt = pts[q];
-          melement->GetMaterialPointWeight(quadorder, q, weight, eta);
-          melement->ComputedNde(eta, dNde);
-          double det_J_X = melement->ComputeJinv(eta, J_X_inv);
-          pt.s = weight * det_J_X;
-          pt.dNdX = J_X_inv.transpose() * dNde;
-          if (need_mass_N)
-              melement->ComputeN(eta, pt.N);
+          auto& pt = pts[q];
+          const auto& aux = data.matpoints_data_aux[q];
+          pt.s = aux.ref_s;
 
-          ChMatrix33d J_x = x_hh * dNde.transpose();
-          pt.F = J_x * J_X_inv;
+          ChMatrix33d J_x;
+          if constexpr (N_NODES <= 8 && N_NODES != Eigen::Dynamic) {
+              J_x.noalias() = x_hh * aux.ref_dNde_8.template leftCols<N_NODES>().transpose();
+          } else {
+              J_x.noalias() = x_hh * aux.ref_dNde.transpose();
+          }
+          pt.F.noalias() = J_x * aux.ref_J_X_inv;
           pt.J = pt.F.determinant();
 
-          pt.h_q.resize(numelcoords);
+          if constexpr (N_NODES == Eigen::Dynamic) {
+              pt.m_q.resize(3, num_nodes);
+              pt.h_q.resize(numelcoords);
+              pt.u_q.resize(numelcoords);
+              pt.B_q.resize(6, numelcoords);
+              pt.B_bar.resize(6, numelcoords);
+          }
+
           if (std::isfinite(pt.J) && std::abs(pt.J) > 1e-12 && pt.F.allFinite()) {
               ChMatrix33d F_inv_T = pt.F.inverse().transpose();
-              pt.m_q = F_inv_T * pt.dNdX;
+              if constexpr (N_NODES <= 8 && N_NODES != Eigen::Dynamic) {
+                  pt.m_q.noalias() = F_inv_T * aux.ref_dNdX_8.template leftCols<N_NODES>();
+              } else {
+                  pt.m_q.noalias() = F_inv_T * aux.ref_dNdX;
+              }
               for (int a = 0; a < num_nodes; ++a)
-                  pt.h_q.segment<3>(3 * a) = pt.J * pt.m_q.col(a);
+                  pt.h_q.template segment<3>(3 * a) = pt.J * pt.m_q.col(a);
 
               if (need_vel_grad) {
                   if (dot_x_hh.allFinite()) {
-                      pt.l_q = dot_x_hh * dNde.transpose() * J_x.inverse();
+                      if constexpr (N_NODES <= 8 && N_NODES != Eigen::Dynamic) {
+                          pt.l_q.noalias() = dot_x_hh * aux.ref_dNde_8.template leftCols<N_NODES>().transpose() * J_x.inverse();
+                      } else {
+                          pt.l_q.noalias() = dot_x_hh * aux.ref_dNde.transpose() * J_x.inverse();
+                      }
                       V_dot += pt.s * pt.J * pt.l_q.trace();
                   } else {
                       pt.l_q.setZero();
@@ -565,11 +837,13 @@ protected:
           h_bar.setZero();
       const bool valid_J_bar = std::isfinite(J_bar) && J_bar > 1e-12;
       const double l_vol_bar = (need_vel_grad && valid_J_bar && std::abs(V_def) > 1e-12 * V0) ? (V_dot / V_def) : 0.0;
+      const double inv_J_bar = valid_J_bar ? (1.0 / J_bar) : 0.0;
 
       for (int q = 0; q < numpoints; ++q) {
-          MeanDilatationPoint& pt = pts[q];
+          auto& pt = pts[q];
+          const auto& aux = data.matpoints_data_aux[q];
           const bool valid_J = valid_J_bar && std::isfinite(pt.J) && pt.J > 1e-12;
-          const double alpha = valid_J ? std::cbrt(J_bar / pt.J) : 1.0;
+          const double alpha = valid_J ? std::cbrt(J_bar * (1.0 / pt.J)) : 1.0;
           pt.alpha2 = alpha * alpha;
           pt.F_bar = alpha * pt.F;
 
@@ -577,125 +851,265 @@ protected:
               pt.l_bar = pt.l_q + ((l_vol_bar - pt.l_q.trace()) / 3.0) * ChMatrix33d::Identity();
           }
 
-          pt.B_q.resize(6, numelcoords);
-          ChFEModelDeformation::ComputeB(pt.B_q, pt.dNdX, pt.F);
+          if constexpr (N_NODES <= 8 && N_NODES != Eigen::Dynamic) {
+              ComputeBImpl(pt.B_q, aux.ref_dNdX_8.template leftCols<N_NODES>(), pt.F);
+          } else {
+              ComputeBImpl(pt.B_q, aux.ref_dNdX, pt.F);
+          }
           if (valid_J)
-              pt.u_q = h_bar / J_bar - pt.h_q / pt.J;
+              pt.u_q = h_bar * inv_J_bar - pt.h_q * (1.0 / pt.J);
           else
               pt.u_q.setZero(numelcoords);
 
-          pt.C_bar = pt.F_bar.transpose() * pt.F_bar;
+          pt.C_bar.noalias() = pt.F_bar.transpose() * pt.F_bar;
           ChStrainEngTensor<> C_bar_voigt;
           C_bar_voigt.ConvertFromMatrix(pt.C_bar);
-          pt.B_bar = pt.alpha2 * pt.B_q + (1.0 / 3.0) * (C_bar_voigt * pt.u_q.transpose());
+          pt.B_bar.noalias() = pt.alpha2 * pt.B_q + (1.0 / 3.0) * (C_bar_voigt * pt.u_q.transpose());
       }
   }
 
-  void ElementComputeInternalLoadsMeanDilatation(std::shared_ptr<ChFieldElement> melement, DataPerElement& data, ChVectorDynamic<>& Fi) {
+  template <int N_NODES, typename PtsArray>
+  void ElementComputeInternalLoadsMeanDilatationImpl(std::shared_ptr<ChFieldElement> melement, DataPerElement& data, ChVectorDynamic<>& Fi, PtsArray& pts) {
       const int numpoints = melement->GetNumMaterialPoints();
-      const int numelcoords = this->GetNumPerNodeCoordsVelLevel() * melement->GetNumNodes();
+      const int num_nodes = (N_NODES == Eigen::Dynamic) ? static_cast<int>(melement->GetNumNodes()) : N_NODES;
+      const int numelcoords = 3 * num_nodes;
       Fi.setZero(numelcoords);
 
       const bool need_vel_grad = material->IsSpatialVelocityGradientNeeded();
-      std::vector<MeanDilatationPoint> pts;
       double V0 = 0.0;
       double J_bar = 1.0;
-      ChVectorDynamic<> h_bar;
-      ComputeMeanDilatationKinematics(melement, data, need_vel_grad, false, pts, V0, J_bar, h_bar);
+      typename MeanDilatationTypes<N_NODES>::Vec3N h_bar;
+      ComputeMeanDilatationKinematicsImpl<N_NODES>(melement, data, need_vel_grad, pts, V0, J_bar, h_bar);
 
       for (int q = 0; q < numpoints; ++q) {
           ChStressTensor<> S_bar;
           material->ComputeStress(S_bar, pts[q].F_bar, need_vel_grad ? &pts[q].l_bar : nullptr, data.matpoints_data.size() ? data.matpoints_data[q].get() : nullptr,
                                   &data.element_data);
 
-          Fi += -(pts[q].B_bar.transpose() * S_bar) * pts[q].s;
+          Fi.noalias() -= (pts[q].B_bar.transpose() * S_bar) * pts[q].s;
 
-          data.matpoints_data_aux[q].F = pts[q].F_bar;
-          data.matpoints_data_aux[q].S_pk2 = S_bar;
+          auto& aux = data.matpoints_data_aux[q];
+          aux.F = pts[q].F_bar;
+          aux.S_pk2 = S_bar;
+          if (need_vel_grad)
+              aux.l = pts[q].l_bar;
+          aux.has_S = true;
       }
   }
 
-  void ElementComputeKRMmatricesMeanDilatation(std::shared_ptr<ChFieldElement> melement, DataPerElement& data, ChMatrixRef H, double Kfactor, double Rfactor, double Mfactor) {
+  template <int N_NODES, typename PtsArray>
+  void ElementComputeKRMmatricesMeanDilatationImpl(std::shared_ptr<ChFieldElement> melement,
+                                                   DataPerElement& data,
+                                                   ChMatrixRef H,
+                                                   double Kfactor,
+                                                   double Rfactor,
+                                                   double Mfactor,
+                                                   PtsArray& pts) {
+      using Vec3N = typename MeanDilatationTypes<N_NODES>::Vec3N;
+      using Mat3Nx3N = typename MeanDilatationTypes<N_NODES>::Mat3Nx3N;
+      using MatNN = typename MeanDilatationTypes<N_NODES>::MatNN;
+
       const int numpoints = melement->GetNumMaterialPoints();
-      const int num_nodes = static_cast<int>(melement->GetNumNodes());
+      const int num_nodes = (N_NODES == Eigen::Dynamic) ? static_cast<int>(melement->GetNumNodes()) : N_NODES;
       const int numelcoords = 3 * num_nodes;
-      H.setZero();
+
+      Mat3Nx3N H_loc;
+      H_loc.setZero(numelcoords, numelcoords);
 
       const bool need_vel_grad = material->IsSpatialVelocityGradientNeeded();
-      std::vector<MeanDilatationPoint> pts;
       double V0 = 0.0;
       double J_bar = 1.0;
-      ChVectorDynamic<> h_bar;
-      ComputeMeanDilatationKinematics(melement, data, need_vel_grad, Mfactor != 0, pts, V0, J_bar, h_bar);
+      Vec3N h_bar;
+      ComputeMeanDilatationKinematicsImpl<N_NODES>(melement, data, need_vel_grad, pts, V0, J_bar, h_bar);
 
       double Lambda = 0.0;
       ChMatrix66<double> C_bar;
       ChMatrix66<double> D_bar;
       ChMatrix66<double>* a_D = (Rfactor || need_vel_grad) ? &D_bar : nullptr;
 
+      MatNN G;
+      Vec3N b_S;
+      Vec3N w_u;
+      if constexpr (N_NODES == Eigen::Dynamic) {
+          G.resize(num_nodes, num_nodes);
+          b_S.resize(numelcoords);
+          w_u.resize(numelcoords);
+      }
+
+      const bool use_cached_M = (Mfactor != 0.0 && data.M_cached_valid);
+
       for (int q = 0; q < numpoints; ++q) {
-          MeanDilatationPoint& pt = pts[q];
+          auto& pt = pts[q];
+          auto& aux = data.matpoints_data_aux[q];
           ChFieldData* mp_data = data.matpoints_data.size() ? data.matpoints_data[q].get() : nullptr;
           ChMatrix33d* a_l = need_vel_grad ? &pt.l_bar : nullptr;
 
           this->material->ComputeTangentModulus(C_bar, a_D, pt.F_bar, a_l, mp_data, &data.element_data);
 
           if (Kfactor) {
-              H += (Kfactor * pt.s) * (pt.B_bar.transpose() * C_bar * pt.B_bar);
+              H_loc.noalias() += (Kfactor * pt.s) * (pt.B_bar.transpose() * C_bar * pt.B_bar);
 
               ChStressTensor<> S_bar;
-              material->ComputeStress(S_bar, pt.F_bar, a_l, mp_data, &data.element_data);
+              if (aux.has_S && (aux.F.array() == pt.F_bar.array()).all() && (!need_vel_grad || (aux.l.array() == pt.l_bar.array()).all())) {
+                  S_bar = aux.S_pk2;
+              } else {
+                  material->ComputeStress(S_bar, pt.F_bar, a_l, mp_data, &data.element_data);
+                  aux.F = pt.F_bar;
+                  aux.S_pk2 = S_bar;
+                  if (need_vel_grad)
+                      aux.l = pt.l_bar;
+                  aux.has_S = true;
+              }
               ChMatrix33d S_mat;
               S_bar.ConvertToMatrix(S_mat);
 
-              ChMatrixDynamic<> G = pt.dNdX.transpose() * S_mat * pt.dNdX;
-              for (int i = 0; i < G.rows(); i++)
-                  for (int j = 0; j < G.cols(); j++)
-                      for (int k = 0; k < 3; k++)
-                          H(3 * i + k, 3 * j + k) += Kfactor * pt.s * pt.alpha2 * G(i, j);
+              if constexpr (N_NODES <= 8 && N_NODES != Eigen::Dynamic) {
+                  const auto dNdX_sub = aux.ref_dNdX_8.template leftCols<N_NODES>();
+                  G.noalias() = dNdX_sub.transpose() * S_mat * dNdX_sub;
+              } else {
+                  G.noalias() = aux.ref_dNdX.transpose() * S_mat * aux.ref_dNdX;
+              }
+              const double c_geo = Kfactor * pt.s * pt.alpha2;
+              for (int i = 0; i < num_nodes; i++) {
+                  for (int j = 0; j < num_nodes; j++) {
+                      const double g_ij = c_geo * G(i, j);
+                      H_loc(3 * i + 0, 3 * j + 0) += g_ij;
+                      H_loc(3 * i + 1, 3 * j + 1) += g_ij;
+                      H_loc(3 * i + 2, 3 * j + 2) += g_ij;
+                  }
+              }
 
               const double lambda_q = (1.0 / 3.0) * pt.C_bar.cwiseProduct(S_mat).sum();
               Lambda += pt.s * lambda_q;
 
-              ChVectorDynamic<> b_S = pt.B_q.transpose() * S_bar;
-              H += (Kfactor * pt.s) * ((2.0 / 3.0) * pt.alpha2 * (b_S * pt.u_q.transpose() + pt.u_q * b_S.transpose()) + (2.0 / 3.0) * lambda_q * (pt.u_q * pt.u_q.transpose()));
+              b_S.noalias() = pt.B_q.transpose() * S_bar;
+              const double ks = Kfactor * pt.s;
+              w_u.noalias() = (ks * (2.0 / 3.0) * pt.alpha2) * b_S + (ks * (1.0 / 3.0) * lambda_q) * pt.u_q;
+              H_loc.noalias() += w_u * pt.u_q.transpose() + pt.u_q * w_u.transpose();
 
-              for (int a = 0; a < num_nodes; ++a)
-                  for (int b = 0; b < num_nodes; ++b)
-                      H.block<3, 3>(3 * a, 3 * b) += (Kfactor * pt.s * lambda_q) * (pt.m_q.col(b) * pt.m_q.col(a).transpose());
+              const double c_lam = ks * lambda_q;
+              for (int a = 0; a < num_nodes; ++a) {
+                  const double ma0 = pt.m_q(0, a), ma1 = pt.m_q(1, a), ma2 = pt.m_q(2, a);
+                  const int ra = 3 * a;
+                  for (int b = 0; b < num_nodes; ++b) {
+                      const double mb0 = c_lam * pt.m_q(0, b);
+                      const double mb1 = c_lam * pt.m_q(1, b);
+                      const double mb2 = c_lam * pt.m_q(2, b);
+                      const int cb = 3 * b;
+                      H_loc(ra + 0, cb + 0) += mb0 * ma0;
+                      H_loc(ra + 0, cb + 1) += mb0 * ma1;
+                      H_loc(ra + 0, cb + 2) += mb0 * ma2;
+                      H_loc(ra + 1, cb + 0) += mb1 * ma0;
+                      H_loc(ra + 1, cb + 1) += mb1 * ma1;
+                      H_loc(ra + 1, cb + 2) += mb1 * ma2;
+                      H_loc(ra + 2, cb + 0) += mb2 * ma0;
+                      H_loc(ra + 2, cb + 1) += mb2 * ma1;
+                      H_loc(ra + 2, cb + 2) += mb2 * ma2;
+                  }
+              }
           }
 
           if (Rfactor) {
-              H += (Rfactor * pt.s) * (pt.B_bar.transpose() * D_bar * pt.B_bar);
+              H_loc.noalias() += (Rfactor * pt.s) * (pt.B_bar.transpose() * D_bar * pt.B_bar);
           }
 
-          if (Mfactor) {
-              double scalar_factor = Mfactor * pt.s * this->material->GetDensity();
-              for (int i = 0; i < pt.N.cols(); i++) {
-                  for (int j = 0; j < pt.N.cols(); j++) {
-                      double scalar_entry = scalar_factor * pt.N(i) * pt.N(j);
-                      int row_start = i * 3;
-                      int col_start = (lumped_mass ? i : j) * 3;
-                      H(row_start, col_start) += scalar_entry;
-                      H(row_start + 1, col_start + 1) += scalar_entry;
-                      H(row_start + 2, col_start + 2) += scalar_entry;
+          if (Mfactor && !use_cached_M) {
+              const double scalar_factor = Mfactor * pt.s * this->material->GetDensity();
+              for (int i = 0; i < num_nodes; i++) {
+                  const double Ni = (N_NODES <= 8 && N_NODES != Eigen::Dynamic) ? aux.ref_N_8(i) : aux.ref_N(i);
+                  const double s_Ni = scalar_factor * Ni;
+                  const int row_start = i * 3;
+                  for (int j = 0; j < num_nodes; j++) {
+                      const double Nj = (N_NODES <= 8 && N_NODES != Eigen::Dynamic) ? aux.ref_N_8(j) : aux.ref_N(j);
+                      const double scalar_entry = s_Ni * Nj;
+                      const int col_start = (lumped_mass ? i : j) * 3;
+                      H_loc(row_start, col_start) += scalar_entry;
+                      H_loc(row_start + 1, col_start + 1) += scalar_entry;
+                      H_loc(row_start + 2, col_start + 2) += scalar_entry;
                   }
               }
           }
       }
 
       if (Kfactor && std::isfinite(J_bar) && J_bar > 1e-12 && std::isfinite(Lambda)) {
-          ChMatrixDynamic<> H_bar(numelcoords, numelcoords);
-          H_bar.setZero();
+          Mat3Nx3N H_bar;
+          H_bar.setZero(numelcoords, numelcoords);
+          const double inv_V0 = 1.0 / V0;
           for (int q = 0; q < numpoints; ++q) {
-              const double wJ = pts[q].s * pts[q].J / V0;
+              const double wJ = pts[q].s * pts[q].J * inv_V0;
               for (int a = 0; a < num_nodes; ++a) {
-                  for (int b = 0; b < num_nodes; ++b) {
-                      H_bar.block<3, 3>(3 * a, 3 * b) += wJ * (pts[q].m_q.col(a) * pts[q].m_q.col(b).transpose() - pts[q].m_q.col(b) * pts[q].m_q.col(a).transpose());
+                  const double ma0 = pts[q].m_q(0, a), ma1 = pts[q].m_q(1, a), ma2 = pts[q].m_q(2, a);
+                  const int ra = 3 * a;
+                  for (int b = a + 1; b < num_nodes; ++b) {
+                      const double mb0 = pts[q].m_q(0, b), mb1 = pts[q].m_q(1, b), mb2 = pts[q].m_q(2, b);
+                      const int cb = 3 * b;
+                      const double d01 = wJ * (ma0 * mb1 - mb0 * ma1);
+                      const double d02 = wJ * (ma0 * mb2 - mb0 * ma2);
+                      const double d12 = wJ * (ma1 * mb2 - mb1 * ma2);
+                      H_bar(ra + 0, cb + 1) += d01;
+                      H_bar(ra + 1, cb + 0) -= d01;
+                      H_bar(ra + 0, cb + 2) += d02;
+                      H_bar(ra + 2, cb + 0) -= d02;
+                      H_bar(ra + 1, cb + 2) += d12;
+                      H_bar(ra + 2, cb + 1) -= d12;
                   }
               }
           }
-          H += (Kfactor * Lambda) * (H_bar / J_bar - (h_bar * h_bar.transpose()) / (J_bar * J_bar));
+          const double c_Hbar = Kfactor * Lambda / J_bar;
+          for (int a = 0; a < num_nodes; ++a) {
+              const int ra = 3 * a;
+              for (int b = a + 1; b < num_nodes; ++b) {
+                  const int cb = 3 * b;
+                  const double h01 = c_Hbar * H_bar(ra + 0, cb + 1);
+                  const double h02 = c_Hbar * H_bar(ra + 0, cb + 2);
+                  const double h12 = c_Hbar * H_bar(ra + 1, cb + 2);
+                  H_loc(ra + 0, cb + 1) += h01;
+                  H_loc(ra + 1, cb + 0) -= h01;
+                  H_loc(ra + 0, cb + 2) += h02;
+                  H_loc(ra + 2, cb + 0) -= h02;
+                  H_loc(ra + 1, cb + 2) += h12;
+                  H_loc(ra + 2, cb + 1) -= h12;
+                  H_loc(cb + 1, ra + 0) += h01;
+                  H_loc(cb + 0, ra + 1) -= h01;
+                  H_loc(cb + 2, ra + 0) += h02;
+                  H_loc(cb + 0, ra + 2) -= h02;
+                  H_loc(cb + 2, ra + 1) += h12;
+                  H_loc(cb + 1, ra + 2) -= h12;
+              }
+          }
+          H_loc.noalias() -= (Kfactor * Lambda / (J_bar * J_bar)) * (h_bar * h_bar.transpose());
+      }
+
+      if (use_cached_M) {
+          H_loc.noalias() += Mfactor * data.M_cached;
+      }
+
+      H = H_loc;
+  }
+
+  void ElementComputeInternalLoadsMeanDilatation(std::shared_ptr<ChFieldElement> melement, DataPerElement& data, ChVectorDynamic<>& Fi) {
+      const int numpoints = melement->GetNumMaterialPoints();
+      const int num_nodes = static_cast<int>(melement->GetNumNodes());
+      if (num_nodes == 8 && numpoints <= 8) {
+          std::array<typename MeanDilatationTypes<8>::Point, 8> pts;
+          ElementComputeInternalLoadsMeanDilatationImpl<8>(melement, data, Fi, pts);
+      } else {
+          thread_local std::vector<typename MeanDilatationTypes<Eigen::Dynamic>::Point> pts_tl;
+          pts_tl.resize(numpoints);
+          ElementComputeInternalLoadsMeanDilatationImpl<Eigen::Dynamic>(melement, data, Fi, pts_tl);
+      }
+  }
+
+  void ElementComputeKRMmatricesMeanDilatation(std::shared_ptr<ChFieldElement> melement, DataPerElement& data, ChMatrixRef H, double Kfactor, double Rfactor, double Mfactor) {
+      const int numpoints = melement->GetNumMaterialPoints();
+      const int num_nodes = static_cast<int>(melement->GetNumNodes());
+      if (num_nodes == 8 && numpoints <= 8) {
+          std::array<typename MeanDilatationTypes<8>::Point, 8> pts;
+          ElementComputeKRMmatricesMeanDilatationImpl<8>(melement, data, H, Kfactor, Rfactor, Mfactor, pts);
+      } else {
+          thread_local std::vector<typename MeanDilatationTypes<Eigen::Dynamic>::Point> pts_tl;
+          pts_tl.resize(numpoints);
+          ElementComputeKRMmatricesMeanDilatationImpl<Eigen::Dynamic>(melement, data, H, Kfactor, Rfactor, Mfactor, pts_tl);
       }
   }
 

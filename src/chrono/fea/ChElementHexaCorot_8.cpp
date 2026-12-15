@@ -315,25 +315,28 @@ ChStressTensor<> ChElementHexaCorot_8::GetStress(double z1, double z2, double z3
 void ChElementHexaCorot_8::ComputeKRMmatricesGlobal(ChMatrixRef H, double Kfactor, double Rfactor, double Mfactor) {
     assert((H.rows() == GetNumCoordsPosLevel()) && (H.cols() == GetNumCoordsPosLevel()));
 
-    // warp the local stiffness matrix K in order to obtain global
-    // tangent stiffness CKCt:
-    ChMatrixDynamic<> CK(GetNumCoordsPosLevel(), GetNumCoordsPosLevel());
-    ChMatrixDynamic<> CKCt(GetNumCoordsPosLevel(),
-                           GetNumCoordsPosLevel());  // the global, corotated, K matrix, for 8 nodes
-    ChMatrixCorotation::ComputeCK(StiffnessMatrix, this->A, 8, CK);
-    ChMatrixCorotation::ComputeKCt(CK, this->A, 8, CKCt);
-
     // For K stiffness matrix and R damping matrix:
-
     double mkfactor = Kfactor + Rfactor * this->GetMaterial()->GetRayleighDampingBeta();
-    H = mkfactor * CKCt;
+    if (mkfactor != 0.0) {
+        // warp the local stiffness matrix K in order to obtain global
+        // tangent stiffness CKCt:
+        ChMatrixNM<double, 24, 24> CK;
+        ChMatrixNM<double, 24, 24> CKCt;  // the global, corotated, K matrix, for 8 nodes
+        ChMatrixCorotation::ComputeCK(StiffnessMatrix, this->A, 8, CK);
+        ChMatrixCorotation::ComputeKCt(CK, this->A, 8, CKCt);
+
+        H = mkfactor * CKCt;
+    } else {
+        H.setZero();
+    }
 
     // For M mass matrix:
-    if (Mfactor || (Rfactor && this->Material->GetRayleighDampingAlpha())) {
+    double amfactor = Mfactor + Rfactor * this->Material->GetRayleighDampingAlpha();
+    if (amfactor != 0.0) {
         double lumped_node_mass = (this->Volume * this->Material->GetDensity()) / 8.0;
+        double diag_mass = amfactor * lumped_node_mass;
         for (unsigned int id = 0; id < GetNumCoordsPosLevel(); id++) {
-            double amfactor = Mfactor + Rfactor * this->GetMaterial()->GetRayleighDampingAlpha();
-            H(id, id) += amfactor * lumped_node_mass;
+            H(id, id) += diag_mass;
         }
     }
     //// TODO  better per-node lumping, or 12x12 consistent mass matrix.

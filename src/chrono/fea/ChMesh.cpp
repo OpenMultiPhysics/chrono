@@ -450,7 +450,7 @@ void ChMesh::IntLoadResidual_F(const unsigned int off, ChVectorDynamic<>& R, con
     // elements internal forces
     timer_internal_forces.start();
     //// PARALLEL FOR, must use omp atomic to avoid race condition in writing to R
-#pragma omp parallel for schedule(dynamic, 4) num_threads(nthreads)
+#pragma omp parallel for schedule(dynamic, 4) num_threads(nthreads) if (velements.size() >= 256 && nthreads > 1)
     for (int ie = 0; ie < velements.size(); ie++) {
         velements[ie]->EleIntLoadResidual_F(R, c);
     }
@@ -460,7 +460,7 @@ void ChMesh::IntLoadResidual_F(const unsigned int off, ChVectorDynamic<>& R, con
     // elements gravity forces
     if (automatic_gravity_load) {
         //// PARALLEL FOR, must use omp atomic to avoid race condition in writing to R
-#pragma omp parallel for schedule(dynamic, 4) num_threads(nthreads)
+#pragma omp parallel for schedule(dynamic, 4) num_threads(nthreads) if (velements.size() >= 256 && nthreads > 1)
         for (int ie = 0; ie < velements.size(); ie++) {
             velements[ie]->EleIntLoadResidual_F_gravity(R, GetSystem()->GetGravitationalAcceleration(), c);
         }
@@ -634,7 +634,7 @@ void ChMesh::LoadKRMMatrices(double Kfactor, double Rfactor, double Mfactor) {
     int nthreads = GetSystem()->nthreads_chrono;
 
     timer_KRMload.start();
-#pragma omp parallel for num_threads(nthreads)
+#pragma omp parallel for num_threads(nthreads) if (velements.size() >= 256 && nthreads > 1)
     for (int ie = 0; ie < velements.size(); ie++)
         velements[ie]->LoadKRMMatrices(Kfactor, Rfactor, Mfactor);
     timer_KRMload.stop();
