@@ -12,6 +12,9 @@
 // Authors: Alessandro Tasora, Radu Serban
 // =============================================================================
 
+#include <algorithm>
+#include <typeinfo>
+
 #include "chrono/solver/ChKRMBlock.h"
 
 namespace chrono {
@@ -107,20 +110,64 @@ void ChKRMBlock::PasteMatrixInto(ChSparseMatrix& mat,
     if (m_matrix.rows() == 0)
         return;
 
+    const bool is_base_sparse = (typeid(mat) == typeid(ChSparseMatrix));
+
     unsigned int kio = 0;
     for (unsigned int iv = 0; iv < GetNumVariables(); iv++) {
         unsigned int io = GetVariable(iv)->GetOffset();
         unsigned int in = GetVariable(iv)->GetDOF();
 
-        if (GetVariable(iv)->IsActive()) {
+        if (in > 0 && GetVariable(iv)->IsActive()) {
             unsigned int kjo = 0;
             for (unsigned int jv = 0; jv < GetNumVariables(); jv++) {
                 unsigned int jo = GetVariable(jv)->GetOffset();
                 unsigned int jn = GetVariable(jv)->GetDOF();
 
-                if (GetVariable(jv)->IsActive()) {
-                    PasteMatrix(mat, scale_factor * m_matrix.block(kio, kjo, in, jn), io + start_row, jo + start_col,
-                                overwrite);
+                if (jn > 0 && GetVariable(jv)->IsActive()) {
+                    const int row0 = static_cast<int>(io + start_row);
+                    const int col0 = static_cast<int>(jo + start_col);
+                    const int jn_i = static_cast<int>(jn);
+
+                    if (!is_base_sparse) {
+                        for (unsigned int r = 0; r < in; ++r) {
+                            const double* src_row = &m_matrix(kio + r, kjo);
+                            for (int c = 0; c < jn_i; ++c) {
+                                mat.SetElement(row0 + static_cast<int>(r), col0 + c, scale_factor * src_row[c], overwrite);
+                            }
+                        }
+                    } else {
+                        for (unsigned int r = 0; r < in; ++r) {
+                            const int row = row0 + static_cast<int>(r);
+                            const double* src_row = &m_matrix(kio + r, kjo);
+
+                            if (mat.isCompressed()) {
+                                const int row_begin = mat.outerIndexPtr()[row];
+                                const int row_end = mat.outerIndexPtr()[row + 1];
+                                const int* inner_ptr = mat.innerIndexPtr();
+                                const int* it = std::lower_bound(inner_ptr + row_begin, inner_ptr + row_end, col0);
+                                const int dst = static_cast<int>(it - inner_ptr);
+                                if (dst + jn_i <= row_end && inner_ptr[dst] == col0 && inner_ptr[dst + jn_i - 1] == col0 + jn_i - 1) {
+                                    double* dst_vals = mat.valuePtr() + dst;
+                                    if (overwrite) {
+                                        for (int c = 0; c < jn_i; ++c)
+                                            dst_vals[c] = scale_factor * src_row[c];
+                                    } else {
+                                        for (int c = 0; c < jn_i; ++c)
+                                            dst_vals[c] += scale_factor * src_row[c];
+                                    }
+                                    continue;
+                                }
+                            }
+
+                            if (overwrite) {
+                                for (int c = 0; c < jn_i; ++c)
+                                    mat.coeffRef(row, col0 + c) = scale_factor * src_row[c];
+                            } else {
+                                for (int c = 0; c < jn_i; ++c)
+                                    mat.coeffRef(row, col0 + c) += scale_factor * src_row[c];
+                            }
+                        }
+                    }
                 }
 
                 kjo += jn;

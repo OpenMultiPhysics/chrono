@@ -98,6 +98,38 @@ void ProjectConstraints(ChSystemDescriptor& sysd, const ChVectorDynamic<>& S, bo
         z(idx) /= S(idx);
 }
 
+bool HasSameSparsityPattern(const ChSparseMatrix& prev, const ChSparseMatrix& curr) {
+    if (!prev.isCompressed() || !curr.isCompressed())
+        return false;
+    if (prev.rows() == 0 || prev.rows() != curr.rows() || prev.cols() != curr.cols() || prev.nonZeros() != curr.nonZeros())
+        return false;
+    const auto outer_count = static_cast<size_t>(curr.outerSize() + 1);
+    const auto nnz = static_cast<size_t>(curr.nonZeros());
+    return std::equal(curr.outerIndexPtr(), curr.outerIndexPtr() + outer_count, prev.outerIndexPtr()) &&
+           std::equal(curr.innerIndexPtr(), curr.innerIndexPtr() + nnz, prev.innerIndexPtr());
+}
+
+void AddConstraintDiagonalEntry(ChSparseMatrix& mat, int diag_idx, double delta) {
+    if (mat.isCompressed()) {
+        const int* outer = mat.outerIndexPtr();
+        const int* inner = mat.innerIndexPtr();
+        const int begin = outer[diag_idx];
+        const int end = outer[diag_idx + 1];
+        if (end > begin) {
+            if (inner[end - 1] == diag_idx) {
+                mat.valuePtr()[end - 1] += delta;
+                return;
+            }
+            const int* it = std::lower_bound(inner + begin, inner + end, diag_idx);
+            if (it != inner + end && *it == diag_idx) {
+                mat.valuePtr()[it - inner] += delta;
+                return;
+            }
+        }
+    }
+    mat.coeffRef(diag_idx, diag_idx) += delta;
+}
+
 }  // namespace
 
 // Register into the object factory, to enable run-time dynamic creation and persistence
@@ -173,15 +205,17 @@ double ChSolverADMM::_SolveBasic(ChSystemDescriptor& sysd) {
         sysd.BuildSystemMatrix(&sparsity_pattern, nullptr);
         sparsity_pattern.Apply(H);
         sysd.BuildSystemMatrix(&H, &k);
-        LS_solver->A() = H;
-        LS_solver->b() = k;
+        H.makeCompressed();
+        const bool same_pattern = HasSameSparsityPattern(LS_solver->A(), H);
+        LS_solver->A().swap(H);
+        LS_solver->b().swap(k);
 
         m_timer_convert.stop();
         if (verbose)
             std::cout << " Time for BuildSystemMatrix: << " << m_timer_convert.GetTimeSeconds() << "s" << std::endl;
 
         // v = H\k
-        LS_solver->SetupCurrent();
+        LS_solver->SetupCurrent(!same_pattern);
         LS_solver->SolveCurrent();
 
         // v = LS_solver->x();
@@ -190,10 +224,6 @@ double ChSolverADMM::_SolveBasic(ChSystemDescriptor& sysd) {
         return 0;
     }
 
-    ChSparseMatrix Cq(nc, nv);
-    Cq.setZeroValues();
-    ChSparseMatrix E(nc, nc);
-    E.setZeroValues();
     ChVectorDynamic<> k(nv);
     k.setZero(nv);
     ChVectorDynamic<> b(nc);
@@ -211,18 +241,23 @@ double ChSolverADMM::_SolveBasic(ChSystemDescriptor& sysd) {
     ChVectorDynamic<> z_old(nc);
     ChVectorDynamic<> y_old(nc);
 
-    sysd.PasteConstraintsJacobianMatrixInto(Cq);
-    sysd.PasteComplianceMatrixInto(E);
     sysd.BuildFbVector(k);
     sysd.BuildBiVector(b);
-    Cq.makeCompressed();
-    E.makeCompressed();
 
     if (!this->m_warm_start) {
         l.setZero();
         z.setZero();
         y.setZero();
     } else {
+        ChSparseMatrix Cq(nc, nv);
+        Cq.setZeroValues();
+        ChSparseMatrix E(nc, nc);
+        E.setZeroValues();
+        sysd.PasteConstraintsJacobianMatrixInto(Cq);
+        sysd.PasteComplianceMatrixInto(E);
+        Cq.makeCompressed();
+        E.makeCompressed();
+
         // warmstarted l:
         sysd.FromConstraintsToVector(l, false);
 
@@ -291,12 +326,10 @@ double ChSolverADMM::_SolveBasic(ChSystemDescriptor& sysd) {
 
     m_timer_convert.start();
 
-    LS_solver->A().resize(nv + nc, nv + nc);  // otherwise conservativeResize in BuildSystemMatrix() causes error
-
-    // sysd.BuildSystemMatrix(&LS_solver->A(),&LS_solver->b());  // A = [M, Cq'; Cq, E ];
-    // much faster to fill brand new sparse matrices??!!
     ChSparsityPatternLearner sparsity_pattern(nv + nc, nv + nc);
     sysd.BuildSystemMatrix(&sparsity_pattern, nullptr);
+    for (int i = 0; i < nc; ++i)
+        sparsity_pattern.SetElement(nv + i, nv + i, 1.0);
     sparsity_pattern.Apply(A);
 
     sysd.BuildSystemMatrix(&A, &B);  // A = [M, Cq'; Cq, E ];
@@ -311,11 +344,14 @@ double ChSolverADMM::_SolveBasic(ChSystemDescriptor& sysd) {
         B = IS.asDiagonal() * B;  // not needed? B here only factorization...
     }
 
-    LS_solver->A() = A;
-    LS_solver->b() = B;
-
+    A.makeCompressed();
     for (int i = 0; i < nc; ++i)
-        LS_solver->A().coeffRef(nv + i, nv + i) += -(sigma + vrho(i));  //  A = [M, Cq'; Cq, -diag(vsigma+vrho) + E ];
+        AddConstraintDiagonalEntry(A, nv + i, -(sigma + vrho(i)));  // A = [M, Cq'; Cq, -diag(vsigma+vrho) + E ];
+    A.makeCompressed();
+
+    const bool same_pattern = HasSameSparsityPattern(LS_solver->A(), A);
+    LS_solver->A().swap(A);
+    LS_solver->b().swap(B);
 
     m_timer_convert.stop();
     if (verbose)
@@ -323,7 +359,7 @@ double ChSolverADMM::_SolveBasic(ChSystemDescriptor& sysd) {
 
     m_timer_factorize.start();
 
-    LS_solver->SetupCurrent();  // LU decomposition ++++++++++++++++++++++++++++++++++++++
+    LS_solver->SetupCurrent(!same_pattern);  // LU decomposition ++++++++++++++++++++++++++++++++++++++
 
     m_timer_factorize.stop();
     if (verbose)
@@ -424,7 +460,7 @@ double ChSolverADMM::_SolveBasic(ChSystemDescriptor& sysd) {
         }
 
         // once in a while update the rho step parameter
-        if ((iter % this->stepadjust_each) == 0) {
+        if (this->stepadjust_each > 0 && iter > 0 && (iter % this->stepadjust_each) == 0) {
             double rhofactor = 1;  // default do not shrink / enlarge
 
             if (this->stepadjust_type == AdmmStepType::NONE) {
@@ -464,10 +500,8 @@ double ChSolverADMM::_SolveBasic(ChSystemDescriptor& sysd) {
                 ChTimer m_timer_refactorize;
                 m_timer_refactorize.start();
 
-                // Avoid rebuilding all sparse matrix:
-                // A) just remove old rho with -= :
-                for (int i = 0; i < nc; ++i)
-                    LS_solver->A().coeffRef(nv + i, nv + i) -= -(sigma + vrho(i));
+                // Avoid rebuilding all sparse matrix: shift diagonal entries directly in one pass
+                const ChVectorDynamic<> vrho_old = vrho;
 
                 // Update rho
                 rho_i = rho_i * rhofactor;
@@ -478,10 +512,9 @@ double ChSolverADMM::_SolveBasic(ChSystemDescriptor& sysd) {
                 //
                 //  A = [M, Cq'; Cq, -diag(vsigma+vrho) + E ];
                 //
-                // To avoid rebuilding A, we just removed the rho step from the diagonal in A), and now:
-                // B) add old rho with += :
+                // Old diagonal held -(sigma + vrho_old(i)); update by vrho_old(i) - vrho(i).
                 for (int i = 0; i < nc; ++i)
-                    LS_solver->A().coeffRef(nv + i, nv + i) += -(sigma + vrho(i));
+                    AddConstraintDiagonalEntry(LS_solver->A(), nv + i, vrho_old(i) - vrho(i));
 
                 // Only diagonal values changed, so refactorize without a new analysis of the sparsity pattern
                 LS_solver->SetupCurrent(false);  // LU decomposition ++++++++++++++++++++++++++++++++++++++
@@ -551,15 +584,17 @@ double ChSolverADMM::_SolveFast(ChSystemDescriptor& sysd) {
         sysd.BuildSystemMatrix(&sparsity_pattern, 0);
         sparsity_pattern.Apply(H);
         sysd.BuildSystemMatrix(&H, &k);
-        LS_solver->A() = H;
-        LS_solver->b() = k;
+        H.makeCompressed();
+        const bool same_pattern = HasSameSparsityPattern(LS_solver->A(), H);
+        LS_solver->A().swap(H);
+        LS_solver->b().swap(k);
 
         m_timer_convert.stop();
         if (verbose)
             std::cout << " Time for BuildSystemMatrix: << " << m_timer_convert.GetTimeSeconds() << "s" << std::endl;
 
         // v = H\k
-        LS_solver->SetupCurrent();
+        LS_solver->SetupCurrent(!same_pattern);
         LS_solver->SolveCurrent();
 
         // v = LS_solver->x();
@@ -568,10 +603,6 @@ double ChSolverADMM::_SolveFast(ChSystemDescriptor& sysd) {
         return 0;
     }
 
-    ChSparseMatrix Cq(nc, nv);
-    Cq.setZeroValues();
-    ChSparseMatrix E(nc, nc);
-    E.setZeroValues();
     ChVectorDynamic<> k(nv);
     k.setZero(nv);
     ChVectorDynamic<> b(nc);
@@ -589,12 +620,8 @@ double ChSolverADMM::_SolveFast(ChSystemDescriptor& sysd) {
     ChVectorDynamic<> y_old(nc);
     ChVectorDynamic<> v_old(nv);
 
-    sysd.PasteConstraintsJacobianMatrixInto(Cq);
-    sysd.PasteComplianceMatrixInto(E);
     sysd.BuildFbVector(k);
     sysd.BuildBiVector(b);
-    Cq.makeCompressed();
-    E.makeCompressed();
 
     if (!this->m_warm_start) {
         l.setZero();
@@ -605,6 +632,15 @@ double ChSolverADMM::_SolveFast(ChSystemDescriptor& sysd) {
         // v = M\(k + D*l); % PERFORMANCE HIT, only needed if truncating Nesterov before convergence
         v.setZero();  // enough approx? or better sysd.FromVariablesToVector(v, false); ?
     } else {
+        ChSparseMatrix Cq(nc, nv);
+        Cq.setZeroValues();
+        ChSparseMatrix E(nc, nc);
+        E.setZeroValues();
+        sysd.PasteConstraintsJacobianMatrixInto(Cq);
+        sysd.PasteComplianceMatrixInto(E);
+        Cq.makeCompressed();
+        E.makeCompressed();
+
         // warmstarted l:
         sysd.FromConstraintsToVector(l, false);
 
@@ -671,12 +707,10 @@ double ChSolverADMM::_SolveFast(ChSystemDescriptor& sysd) {
 
     m_timer_convert.start();
 
-    LS_solver->A().resize(nv + nc, nv + nc);  // otherwise conservativeResize in BuildSystemMatrix() causes error
-
-    // sysd.BuildSystemMatrix(&LS_solver->A(),&LS_solver->b());  // A = [M, Cq'; Cq, E ];
-    // much faster to fill brand new sparse matrices??!!
     ChSparsityPatternLearner sparsity_pattern(nv + nc, nv + nc);
     sysd.BuildSystemMatrix(&sparsity_pattern, nullptr);
+    for (int i = 0; i < nc; ++i)
+        sparsity_pattern.SetElement(nv + i, nv + i, 1.0);
     sparsity_pattern.Apply(A);
 
     sysd.BuildSystemMatrix(&A, &B);  // A = [M, Cq'; Cq, E ];
@@ -691,11 +725,14 @@ double ChSolverADMM::_SolveFast(ChSystemDescriptor& sysd) {
         B = IS.asDiagonal() * B;  // not needed? B here only factorization...
     }
 
-    LS_solver->A() = A;
-    LS_solver->b() = B;
-
+    A.makeCompressed();
     for (int i = 0; i < nc; ++i)
-        LS_solver->A().coeffRef(nv + i, nv + i) += -(sigma + vrho(i));  //  A = [M, Cq'; Cq, -diag(vsigma+vrho) + E ];
+        AddConstraintDiagonalEntry(A, nv + i, -(sigma + vrho(i)));  // A = [M, Cq'; Cq, -diag(vsigma+vrho) + E ];
+    A.makeCompressed();
+
+    const bool same_pattern = HasSameSparsityPattern(LS_solver->A(), A);
+    LS_solver->A().swap(A);
+    LS_solver->b().swap(B);
 
     m_timer_convert.stop();
     if (verbose)
@@ -703,7 +740,7 @@ double ChSolverADMM::_SolveFast(ChSystemDescriptor& sysd) {
 
     m_timer_factorize.start();
 
-    LS_solver->SetupCurrent();  // LU decomposition ++++++++++++++++++++++++++++++++++++++
+    LS_solver->SetupCurrent(!same_pattern);  // LU decomposition ++++++++++++++++++++++++++++++++++++++
 
     m_timer_factorize.stop();
     if (verbose)
@@ -819,7 +856,7 @@ double ChSolverADMM::_SolveFast(ChSystemDescriptor& sysd) {
         }
 
         // once in a while update the rho step parameter
-        if ((iter % this->stepadjust_each) == 0) {
+        if (this->stepadjust_each > 0 && iter > 0 && (iter % this->stepadjust_each) == 0) {
             double rhofactor = 1;  // default do not shrink / enlarge
 
             if (this->stepadjust_type == AdmmStepType::NONE) {
@@ -859,10 +896,8 @@ double ChSolverADMM::_SolveFast(ChSystemDescriptor& sysd) {
                 ChTimer m_timer_refactorize;
                 m_timer_refactorize.start();
 
-                // Avoid rebuilding all sparse matrix:
-                // A) just remove old rho with -= :
-                for (int i = 0; i < nc; ++i)
-                    LS_solver->A().coeffRef(nv + i, nv + i) -= -(sigma + vrho(i));
+                // Avoid rebuilding all sparse matrix: shift diagonal entries directly in one pass
+                const ChVectorDynamic<> vrho_old = vrho;
 
                 // Update rho
                 rho_i = rho_i * rhofactor;
@@ -873,10 +908,9 @@ double ChSolverADMM::_SolveFast(ChSystemDescriptor& sysd) {
                 //
                 //  A = [M, Cq'; Cq, -diag(vsigma+vrho) + E ];
                 //
-                // To avoid rebuilding A, we just removed the rho step from the diagonal in A), and now:
-                // B) add old rho with += :
+                // Old diagonal held -(sigma + vrho_old(i)); update by vrho_old(i) - vrho(i).
                 for (int i = 0; i < nc; ++i)
-                    LS_solver->A().coeffRef(nv + i, nv + i) += -(sigma + vrho(i));
+                    AddConstraintDiagonalEntry(LS_solver->A(), nv + i, vrho_old(i) - vrho(i));
 
                 // Only diagonal values changed, so refactorize without a new analysis of the sparsity pattern
                 LS_solver->SetupCurrent(false);  // LU decomposition ++++++++++++++++++++++++++++++++++++++

@@ -25,6 +25,8 @@ SET(TESTS
     utest_CH_modal_damped_scaling
     utest_CH_leapfrog
     utest_CH_profiler_multithread
+    utest_CH_descriptor_constraints_project
+    utest_CH_krmblock_paste
 )
 
 # The eigensolver and timestepper predictor tests build their models with FEA beams

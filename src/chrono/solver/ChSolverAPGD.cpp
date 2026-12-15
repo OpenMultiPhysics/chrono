@@ -170,6 +170,10 @@ double ChSolverAPGD::Solve(ChSystemDescriptor& sysd) {
             sysd.SchurComplementProduct(yNew, tmp);  // yNew = N * (gamma_(k+1) - y_k)
         }  // (14) endwhile
 
+        // Reuse the linear Schur-complement products from the gradient and backtracking evaluations:
+        // g = N * y - r and yNew = N * (gammaNew - y), so g + yNew = N * gammaNew - r.
+        tmp = g + yNew;
+
         // (15) theta_(k+1) = (-theta_k^2 + theta_k * sqrt(theta_k^2 + 4)) / 2
         thetaNew = (-theta * theta + theta * std::sqrt(theta * theta + 4.0)) / 2.0;
 
@@ -185,8 +189,6 @@ double ChSolverAPGD::Solve(ChSystemDescriptor& sysd) {
         // evaluated as g + [(l - gdiff*g) - ProjectionOperator(l - gdiff*g)] / gdiff, exact for the entries not changed
         // by the projection (the difference l - (l - gdiff*g) loses gdiff*g in floating point when |l| >> gdiff*|g|)
         double gdiff = 1.0 / (nc * nc);
-        sysd.SchurComplementProduct(tmp, gammaNew);  // tmp = N * gammaNew
-        tmp -= r;                                    // tmp = g = N * gammaNew - r
         gstep = gammaNew - gdiff * tmp;              // gstep = gammaNew - gdiff * g
         gproj = gstep;
         sysd.ConstraintsProject(gproj);  // gproj = ProjectionOperator(gammaNew - gdiff * g)

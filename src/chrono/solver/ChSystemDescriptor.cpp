@@ -758,14 +758,57 @@ void ChSystemDescriptor::SystemProductLower(ChVectorDynamic<>& result,
 }
 
 void ChSystemDescriptor::ConstraintsProject(ChVectorDynamic<>& multipliers) {
-    FromVectorToConstraints(multipliers);
+    n_c = CountActiveConstraints();
+    assert(n_c == multipliers.size());
 
-    for (const auto& constr : m_constraints) {
-        if (constr->IsActive())
-            constr->Project();
+    // Skip standard bilateral (LOCK) and FREE constraints whose Project() is a no-op, while still
+    // invoking Project() for subclasses that override it (e.g. ChConstraintTwoGenericBoxed).
+    // Frictional constraints may read and modify sibling constraints (e.g. normal/rolling cones),
+    // so scatter all active FRICTION multipliers before running their two-pass projection and gather.
+    bool has_friction = false;
+    size_t first_friction = m_constraints.size();
+    size_t last_friction = 0;
+
+    for (size_t i = 0; i < m_constraints.size(); ++i) {
+        ChConstraint* constr = m_constraints[i];
+        if (!constr->IsActive())
+            continue;
+
+        const ChConstraint::Mode mode = constr->GetMode();
+        if (mode == ChConstraint::Mode::FRICTION) {
+            constr->SetLagrangeMultiplier(multipliers(constr->GetOffset()));
+            if (i < first_friction)
+                first_friction = i;
+            last_friction = i;
+            has_friction = true;
+            continue;
+        }
+
+        if (mode == ChConstraint::Mode::LOCK || mode == ChConstraint::Mode::FREE) {
+            const std::type_info& ti = typeid(*constr);
+            if (ti == typeid(ChConstraintTwoBodies) || ti == typeid(ChConstraintTwoGeneric) || ti == typeid(ChConstraintThreeGeneric) || ti == typeid(ChConstraintNgeneric)) {
+                continue;
+            }
+        }
+
+        const unsigned int sc = constr->GetOffset();
+        constr->SetLagrangeMultiplier(multipliers(sc));
+        constr->Project();
+        multipliers(sc) = constr->GetLagrangeMultiplier();
     }
 
-    FromConstraintsToVector(multipliers, false);
+    if (has_friction) {
+        for (size_t i = first_friction; i <= last_friction; ++i) {
+            ChConstraint* constr = m_constraints[i];
+            if (constr->IsActive() && constr->GetMode() == ChConstraint::Mode::FRICTION)
+                constr->Project();
+        }
+        for (size_t i = first_friction; i <= last_friction; ++i) {
+            ChConstraint* constr = m_constraints[i];
+            if (constr->IsActive() && constr->GetMode() == ChConstraint::Mode::FRICTION)
+                multipliers(constr->GetOffset()) = constr->GetLagrangeMultiplier();
+        }
+    }
 }
 
 void ChSystemDescriptor::UnknownsProject(ChVectorDynamic<>& mx) {

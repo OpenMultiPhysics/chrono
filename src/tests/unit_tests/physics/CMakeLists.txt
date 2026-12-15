@@ -47,6 +47,8 @@ SET(TESTS
     utest_CH_bushing_plastic
     utest_CH_link_lock_brake
     utest_CH_modal_mass
+    utest_CH_apgd_restart_line_search
+    utest_CH_admm_reuse_and_stepadjust
     utest_CH_schur_mass_factor
 )
 
