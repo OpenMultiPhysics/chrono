@@ -34,18 +34,19 @@ jobs:
       - name: Checkout Chrono
         uses: actions/checkout@v4
 
-      # SEA-Stack (hydrodynamics libraries of Chrono::FSI-TDPF); the other submodules are not needed
-      - name: Checkout SEA-Stack
+      # SEA-Stack (Chrono::FSI-TDPF) and fmu-forge (Chrono::FMI); the other submodules are not needed
+      - name: Checkout SEA-Stack and fmu-forge
         run: |
-          git submodule update --init --depth 1 src/chrono_thirdparty/SEA-Stack
+          git submodule update --init --depth 1 src/chrono_thirdparty/SEA-Stack src/chrono_thirdparty/fmu-forge
           test -f src/chrono_thirdparty/SEA-Stack/libs/hydro/CMakeLists.txt
+          test -d src/chrono_thirdparty/fmu-forge
 
       # ---- System dependencies ----------------------------------------------------------------
       - name: Dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build libeigen3-dev pkg-config
+          sudo apt-get install -y cmake ninja-build libeigen3-dev pkg-config libvulkan-dev glslang-tools
           # Intel oneMKL (Chrono::PardisoMKL sparse direct solver); optional, skipped if unavailable
           if wget -qO- https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB \
                | gpg --dearmor | sudo tee /usr/share/keyrings/oneapi-archive-keyring.gpg >/dev/null \
@@ -96,24 +97,25 @@ jobs:
         run: |
           "$VCPKG_INSTALLATION_ROOT/vcpkg" install eigen3 --triplet x64-windows
 
-      # Intel oneMKL for Chrono::PardisoMKL and HDF5 for Chrono::FSI-TDPF (conda-forge packages: headers, import libs,
-      # DLLs, CMake config). Pin HDF5 to 1.14.6 to match the ABI shipped by other conda-forge packages (e.g. Cantera).
-      - name: Install oneMKL and HDF5 (Windows)
+      # Intel oneMKL (Chrono::PardisoMKL), HDF5 (Chrono::FSI-TDPF), and Vulkan headers/loader/glslang
+      # (Chrono::Sensor Vulkan RT). Pin HDF5 to 1.14.6 to match the ABI shipped by other conda-forge packages.
+      - name: Install oneMKL, HDF5, and Vulkan (Windows)
         if: runner.os == 'Windows'
         uses: mamba-org/setup-micromamba@v2
         with:
           environment-name: mkl
-          create-args: mkl-devel hdf5=1.14.6
+          create-args: mkl-devel hdf5=1.14.6 vulkan-headers vulkan-loader glslang
           micromamba-root-path: ${{ runner.temp }}/micromamba
           cache-environment: true
           init-shell: none
 
-      - name: Configure oneMKL (Windows)
+      - name: Configure oneMKL and Vulkan (Windows)
         if: runner.os == 'Windows'
         run: |
           MKL="$(cygpath -m "$RUNNER_TEMP/micromamba/envs/mkl/Library")"
           [ -f "$MKL/lib/cmake/mkl/MKLConfig.cmake" ] || { echo "::error::MKLConfig.cmake not found under $MKL"; ls "$MKL/lib" | head -30; exit 1; }
           echo "MKLROOT=$MKL" >> "$GITHUB_ENV"
+          echo "VULKAN_SDK=$MKL" >> "$GITHUB_ENV"
 
       - name: MSVC environment (Windows)
         if: runner.os == 'Windows'
@@ -261,7 +263,11 @@ jobs:
             -DCH_ENABLE_MODULE_MODAL=ON \
             -DCH_ENABLE_MODULE_VEHICLE=ON \
             -DCH_ENABLE_MODULE_VEHICLE_MODELS=ON \
-            -DCH_ENABLE_MODULE_PERIDYNAMICS=ON
+            -DCH_ENABLE_MODULE_PERIDYNAMICS=ON \
+            -DCH_ENABLE_MODULE_SENSOR=ON \
+            -DCH_USE_SENSOR_OPTIX=OFF \
+            -DCH_ENABLE_MODULE_FMI=ON \
+            -DCH_ENABLE_FMU_EXPORT=OFF
 
       - name: Build Chrono
         env:
@@ -286,6 +292,18 @@ jobs:
           # every package must ship Chrono::FSI-TDPF (CMake disables it with a warning when HDF5 or SEA-Stack is missing)
           grep -Eqi 'Chrono_FSI_TDPF_AVAILABLE[[:space:]]+(ON|TRUE|1)\b' "$CFG" \
             || { echo "::error::Chrono::FSI-TDPF missing from the installed package"; exit 1; }
+          # every package must ship Chrono::Sensor (Metal RT on macOS, Vulkan RT on Linux / Windows) and Chrono::FMI
+          grep -Eqi 'Chrono_SENSOR_AVAILABLE[[:space:]]+(ON|TRUE|1)\b' "$CFG" \
+            || { echo "::error::Chrono::Sensor missing from the installed package"; exit 1; }
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            grep -q '^CH_USE_SENSOR_METAL_RT:BOOL=ON' build/CMakeCache.txt \
+              || { echo "::error::Chrono::Sensor built without Metal RT on macOS"; exit 1; }
+          else
+            grep -q '^CH_USE_SENSOR_VULKAN_RT:BOOL=ON' build/CMakeCache.txt \
+              || { echo "::error::Chrono::Sensor built without Vulkan RT"; exit 1; }
+          fi
+          grep -Eqi 'Chrono_FMI_AVAILABLE[[:space:]]+(ON|TRUE|1)\b' "$CFG" \
+            || { echo "::error::Chrono::FMI missing from the installed package"; exit 1; }
           # every package must be built with double-precision Bullet collision; the option is not recorded in the
           # installed files, so a marker file tells the consumer (OpenMultiPhysics checks it after the download)
           grep -q '^CH_USE_BULLET_DOUBLE:BOOL=ON' build/CMakeCache.txt \
@@ -303,7 +321,7 @@ jobs:
           PREFIX="$GITHUB_WORKSPACE/install"
 
           # Ensure all exported target include directories exist
-          for d in chrono chrono_modal chrono_vehicle chrono_models/vehicle chrono_peridynamics chrono_pardisomkl chrono_multicore chrono_fsi; do
+          for d in chrono chrono_modal chrono_vehicle chrono_models/vehicle chrono_peridynamics chrono_pardisomkl chrono_multicore chrono_fsi chrono_sensor chrono_fmi; do
             mkdir -p "$PREFIX/include/$d"
           done
 
