@@ -115,30 +115,18 @@ void ChElementTetraCorot_10::ComputeJacobian(ChMatrixDynamic<>& Jacobian,
                                              double zeta4) {
     Jacobian.setConstant(1);
 
-    Jacobian(1, 0) = 4 * (nodes[0]->pos.x() * (zeta1 - 1 / 4) + nodes[4]->pos.x() * zeta2 + nodes[6]->pos.x() * zeta3 +
-                          nodes[7]->pos.x() * zeta4);
-    Jacobian(2, 0) = 4 * (nodes[0]->pos.y() * (zeta1 - 1 / 4) + nodes[4]->pos.y() * zeta2 + nodes[6]->pos.y() * zeta3 +
-                          nodes[7]->pos.y() * zeta4);
-    Jacobian(3, 0) = 4 * (nodes[0]->pos.z() * (zeta1 - 1 / 4) + nodes[4]->pos.z() * zeta2 + nodes[6]->pos.z() * zeta3 +
-                          nodes[7]->pos.z() * zeta4);
-    Jacobian(1, 1) = 4 * (nodes[4]->pos.x() * zeta1 + nodes[1]->pos.x() * (zeta2 - 1 / 4) + nodes[5]->pos.x() * zeta3 +
-                          nodes[8]->pos.x() * zeta4);
-    Jacobian(2, 1) = 4 * (nodes[4]->pos.y() * zeta1 + nodes[1]->pos.y() * (zeta2 - 1 / 4) + nodes[5]->pos.y() * zeta3 +
-                          nodes[8]->pos.y() * zeta4);
-    Jacobian(3, 1) = 4 * (nodes[4]->pos.z() * zeta1 + nodes[1]->pos.z() * (zeta2 - 1 / 4) + nodes[5]->pos.z() * zeta3 +
-                          nodes[8]->pos.z() * zeta4);
-    Jacobian(1, 2) = 4 * (nodes[6]->pos.x() * zeta1 + nodes[5]->pos.x() * zeta2 + nodes[2]->pos.x() * (zeta3 - 1 / 4) +
-                          nodes[9]->pos.x() * zeta4);
-    Jacobian(2, 2) = 4 * (nodes[6]->pos.y() * zeta1 + nodes[5]->pos.y() * zeta2 + nodes[2]->pos.y() * (zeta3 - 1 / 4) +
-                          nodes[9]->pos.y() * zeta4);
-    Jacobian(3, 2) = 4 * (nodes[6]->pos.z() * zeta1 + nodes[5]->pos.z() * zeta2 + nodes[2]->pos.z() * (zeta3 - 1 / 4) +
-                          nodes[9]->pos.z() * zeta4);
-    Jacobian(1, 3) = 4 * (nodes[7]->pos.x() * zeta1 + nodes[8]->pos.x() * zeta2 + nodes[9]->pos.x() * zeta3 +
-                          nodes[3]->pos.x() * (zeta4 - 1 / 4));
-    Jacobian(2, 3) = 4 * (nodes[7]->pos.y() * zeta1 + nodes[8]->pos.y() * zeta2 + nodes[9]->pos.y() * zeta3 +
-                          nodes[3]->pos.y() * (zeta4 - 1 / 4));
-    Jacobian(3, 3) = 4 * (nodes[7]->pos.z() * zeta1 + nodes[8]->pos.z() * zeta2 + nodes[9]->pos.z() * zeta3 +
-                          nodes[3]->pos.z() * (zeta4 - 1 / 4));
+    Jacobian(1, 0) = 4 * (nodes[0]->GetX0().x() * (zeta1 - 0.25) + nodes[4]->GetX0().x() * zeta2 + nodes[6]->GetX0().x() * zeta3 + nodes[7]->GetX0().x() * zeta4);
+    Jacobian(2, 0) = 4 * (nodes[0]->GetX0().y() * (zeta1 - 0.25) + nodes[4]->GetX0().y() * zeta2 + nodes[6]->GetX0().y() * zeta3 + nodes[7]->GetX0().y() * zeta4);
+    Jacobian(3, 0) = 4 * (nodes[0]->GetX0().z() * (zeta1 - 0.25) + nodes[4]->GetX0().z() * zeta2 + nodes[6]->GetX0().z() * zeta3 + nodes[7]->GetX0().z() * zeta4);
+    Jacobian(1, 1) = 4 * (nodes[4]->GetX0().x() * zeta1 + nodes[1]->GetX0().x() * (zeta2 - 0.25) + nodes[5]->GetX0().x() * zeta3 + nodes[8]->GetX0().x() * zeta4);
+    Jacobian(2, 1) = 4 * (nodes[4]->GetX0().y() * zeta1 + nodes[1]->GetX0().y() * (zeta2 - 0.25) + nodes[5]->GetX0().y() * zeta3 + nodes[8]->GetX0().y() * zeta4);
+    Jacobian(3, 1) = 4 * (nodes[4]->GetX0().z() * zeta1 + nodes[1]->GetX0().z() * (zeta2 - 0.25) + nodes[5]->GetX0().z() * zeta3 + nodes[8]->GetX0().z() * zeta4);
+    Jacobian(1, 2) = 4 * (nodes[6]->GetX0().x() * zeta1 + nodes[5]->GetX0().x() * zeta2 + nodes[2]->GetX0().x() * (zeta3 - 0.25) + nodes[9]->GetX0().x() * zeta4);
+    Jacobian(2, 2) = 4 * (nodes[6]->GetX0().y() * zeta1 + nodes[5]->GetX0().y() * zeta2 + nodes[2]->GetX0().y() * (zeta3 - 0.25) + nodes[9]->GetX0().y() * zeta4);
+    Jacobian(3, 2) = 4 * (nodes[6]->GetX0().z() * zeta1 + nodes[5]->GetX0().z() * zeta2 + nodes[2]->GetX0().z() * (zeta3 - 0.25) + nodes[9]->GetX0().z() * zeta4);
+    Jacobian(1, 3) = 4 * (nodes[7]->GetX0().x() * zeta1 + nodes[8]->GetX0().x() * zeta2 + nodes[9]->GetX0().x() * zeta3 + nodes[3]->GetX0().x() * (zeta4 - 0.25));
+    Jacobian(2, 3) = 4 * (nodes[7]->GetX0().y() * zeta1 + nodes[8]->GetX0().y() * zeta2 + nodes[9]->GetX0().y() * zeta3 + nodes[3]->GetX0().y() * (zeta4 - 0.25));
+    Jacobian(3, 3) = 4 * (nodes[7]->GetX0().z() * zeta1 + nodes[8]->GetX0().z() * zeta2 + nodes[9]->GetX0().z() * zeta3 + nodes[3]->GetX0().z() * (zeta4 - 0.25));
 }
 
 void ChElementTetraCorot_10::ComputeMatrB(ChMatrixDynamic<>& mmatrB,
@@ -374,8 +362,6 @@ void ChElementTetraCorot_10::ComputeMatrB(ChMatrixDynamic<>& mmatrB,
     mmatrB(5, 26) = mmatrB(0, 24);
     mmatrB(5, 27) = mmatrB(2, 29);
     mmatrB(5, 29) = mmatrB(0, 27);
-
-    mmatrB *= 2;
 }
 
 void ChElementTetraCorot_10::ComputeStiffnessMatrix() {
@@ -395,14 +381,14 @@ void ChElementTetraCorot_10::ComputeStiffnessMatrix() {
     //========================
     ChMatrixDynamic<> temp;
 
+    // Gauss integration over reference tetrahedron (volume 1/6, 4 points with equal weight w_k = 1/4 => Jdet/24)
     double zeta1 = 0.58541020;
     double zeta2 = 0.1381966;
     double zeta3 = 0.1381966;
     double zeta4 = 0.1381966;
     double JacobianDet;
     ComputeMatrB(this->MatrB[0], zeta1, zeta2, zeta3, zeta4, JacobianDet);
-    temp = (JacobianDet / 6.0 / 16.0) * (MatrB[0].transpose() * Material->GetStressStrainMatrix() * MatrB[0]);
-    // Gauss integration weight = 1*1/4*1/4*1/4
+    temp = (JacobianDet / 24.0) * (MatrB[0].transpose() * Material->GetStressStrainMatrix() * MatrB[0]);
     StiffnessMatrix = temp;
 
     zeta1 = 0.1381966;
@@ -410,8 +396,7 @@ void ChElementTetraCorot_10::ComputeStiffnessMatrix() {
     zeta3 = 0.1381966;
     zeta4 = 0.1381966;
     ComputeMatrB(this->MatrB[1], zeta1, zeta2, zeta3, zeta4, JacobianDet);
-    temp = (JacobianDet / 6.0 / 16.0) * (MatrB[1].transpose() * Material->GetStressStrainMatrix() * MatrB[1]);
-    // Gauss integration weight = 1*1/4*1/4*1/4
+    temp = (JacobianDet / 24.0) * (MatrB[1].transpose() * Material->GetStressStrainMatrix() * MatrB[1]);
     StiffnessMatrix += temp;
 
     zeta1 = 0.1381966;
@@ -419,8 +404,7 @@ void ChElementTetraCorot_10::ComputeStiffnessMatrix() {
     zeta3 = 0.58541020;
     zeta4 = 0.1381966;
     ComputeMatrB(this->MatrB[2], zeta1, zeta2, zeta3, zeta4, JacobianDet);
-    temp = (JacobianDet / 6.0 / 16.0) * (MatrB[2].transpose() * Material->GetStressStrainMatrix() * MatrB[2]);
-    // Gauss integration weight = 1*1/4*1/4*1/4
+    temp = (JacobianDet / 24.0) * (MatrB[2].transpose() * Material->GetStressStrainMatrix() * MatrB[2]);
     StiffnessMatrix += temp;
 
     zeta1 = 0.1381966;
@@ -428,12 +412,8 @@ void ChElementTetraCorot_10::ComputeStiffnessMatrix() {
     zeta3 = 0.1381966;
     zeta4 = 0.58541020;
     ComputeMatrB(this->MatrB[3], zeta1, zeta2, zeta3, zeta4, JacobianDet);
-    temp = (JacobianDet / 6.0 / 16.0) * (MatrB[3].transpose() * Material->GetStressStrainMatrix() * MatrB[3]);
-    // Gauss integration weight = 1*1/4*1/4*1/4
+    temp = (JacobianDet / 24.0) * (MatrB[3].transpose() * Material->GetStressStrainMatrix() * MatrB[3]);
     StiffnessMatrix += temp;
-
-    StiffnessMatrix /= 2;  //!!! => because the canonical interval is -1 ... +1,  but we want to integrate
-                           //		 in 0 ... +1 -> we have to multiply by: b-a/2 ( = (1-0)/2 = 1/2)
 }
 
 void ChElementTetraCorot_10::GetParameterForNodeID(const int nodeID, double& z1, double& z2, double& z3, double& z4) {
@@ -561,22 +541,27 @@ void ChElementTetraCorot_10::UpdateRotation() {
 void ChElementTetraCorot_10::ComputeKRMmatricesGlobal(ChMatrixRef H, double Kfactor, double Rfactor, double Mfactor) {
     assert((H.rows() == GetNumCoordsPosLevel()) && (H.cols() == GetNumCoordsPosLevel()));
 
-    // warp the local stiffness matrix K in order to obtain global tangent stiffness CKCt:
-    ChMatrixDynamic<> CK(GetNumCoordsPosLevel(), GetNumCoordsPosLevel());
-    ChMatrixDynamic<> CKCt(GetNumCoordsPosLevel(), GetNumCoordsPosLevel());  // the global, corotated, K matrix
-    ChMatrixCorotation::ComputeCK(StiffnessMatrix, this->A, 10, CK);
-    ChMatrixCorotation::ComputeKCt(CK, this->A, 10, CKCt);
-
     // For K stiffness matrix and R damping matrix:
     double mkfactor = Kfactor + Rfactor * this->GetMaterial()->GetRayleighDampingBeta();
-    H.block(0, 0, GetNumCoordsPosLevel(), GetNumCoordsPosLevel()) = mkfactor * CKCt;
+    if (mkfactor != 0.0) {
+        // warp the local stiffness matrix K in order to obtain global tangent stiffness CKCt:
+        ChMatrixNM<double, 30, 30> CK;
+        ChMatrixNM<double, 30, 30> CKCt;  // the global, corotated, K matrix
+        ChMatrixCorotation::ComputeCK(StiffnessMatrix, this->A, 10, CK);
+        ChMatrixCorotation::ComputeKCt(CK, this->A, 10, CKCt);
+
+        H.block(0, 0, GetNumCoordsPosLevel(), GetNumCoordsPosLevel()) = mkfactor * CKCt;
+    } else {
+        H.setZero();
+    }
 
     // For M mass matrix:
-    if (Mfactor || (Rfactor && this->Material->GetRayleighDampingAlpha())) {
+    double amfactor = Mfactor + Rfactor * this->GetMaterial()->GetRayleighDampingAlpha();
+    if (amfactor != 0.0) {
         double lumped_node_mass = (this->GetVolume() * this->Material->GetDensity()) / (double)this->GetNumNodes();
+        double diag_mass = amfactor * lumped_node_mass;
         for (unsigned int id = 0; id < GetNumCoordsPosLevel(); id++) {
-            double amfactor = Mfactor + Rfactor * this->GetMaterial()->GetRayleighDampingAlpha();
-            H(id, id) += amfactor * lumped_node_mass;
+            H(id, id) += diag_mass;
         }
     }
     //// TODO  better per-node lumping, or 30x30 consistent mass matrix.

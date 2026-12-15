@@ -46,6 +46,7 @@ set(TESTS
     utest_FEA_buckling_column
     utest_FEA_arclength_truss
     utest_FEA_link_node_frame_generic_violation
+    utest_FEA_tetra10_patch
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
