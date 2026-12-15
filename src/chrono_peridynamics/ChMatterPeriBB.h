@@ -15,6 +15,9 @@
 #ifndef CHMATTERPERIBB_H
 #define CHMATTERPERIBB_H
 
+#include <cstdint>
+#include <vector>
+
 #include "chrono_peridynamics/ChApiPeridynamics.h"
 #include "chrono_peridynamics/ChMatterPeridynamics.h"
 #include "chrono/solver/ChConstraintTwoGenericBoxed.h"
@@ -57,17 +60,60 @@ class ChApiPeridynamics ChMatterPeriBB : public ChMatterPeri<ChMatterDataPerNode
     /// maximum stretch - after this, bonds will break. Default no break.
     double max_stretch = 1e30;
 
-    ChMatterPeriBB() {};
+    ChMatterPeriBB() = default;
+    ChMatterPeriBB(const ChMatterPeriBB& other);
+    ChMatterPeriBB& operator=(const ChMatterPeriBB& other);
 
     /// When doing quadrature, particle volumes that overlap with the horizon should be scaled
     /// proportionally to how much of their volume is really inside the horizon sphere. A simple
     /// and very often used approximation is the following 'fading' function.
     double VolumeCorrection(double dist, double horizon, double vol_size);
 
+    /// Add a node to the particle cluster (invalidates flat evaluation cache).
+    virtual std::shared_ptr<ChNodePeri> AddNode(std::shared_ptr<ChNodePeri> node) override;
+
+    /// Remove a node from the particle cluster (invalidates flat evaluation cache).
+    virtual bool RemoveNode(std::shared_ptr<ChNodePeri> node) override;
+
+    /// Add a proximity bond between two nodes (invalidates flat evaluation cache when inserted).
+    virtual bool AddProximity(ChNodePeri* nodeA, ChNodePeri* nodeB) override;
+
     /// Add the peridynamics force to each node, as a summation of all the effects of neighboring nodes.
     virtual void ComputeForces() override;
 
     virtual void SetupInitial() override;
+
+  private:
+    struct CachedBond {
+        using BondMap = std::unordered_map<std::pair<ChNodePeri*, ChNodePeri*>, ChMatterDataPerBondBB>;
+        BondMap::iterator map_it;
+        ChMatterDataPerBondBB* bond = nullptr;
+        ChNodePeri* nodeA = nullptr;
+        ChNodePeri* nodeB = nullptr;
+        unsigned int idxA = 0;
+        unsigned int idxB = 0;
+        double old_sdist = 0.0;
+        double inv_old_sdist = 0.0;
+        double inv_old_sdist2 = 0.0;
+        double wVV_ji = 0.0;
+        uint8_t broke_this_step = 0;
+    };
+
+    void InvalidateBondCache();
+    void RebuildBondCache();
+
+    bool m_cache_valid = false;
+    bool m_vol_dirty = true;
+    double m_cached_k_bulk = -1.0;
+    size_t m_cached_nodes_size = 0;
+    size_t m_cached_bonds_size = 0;
+    std::vector<ChNodePeri*> m_cached_nodes;
+    std::vector<double> m_node_half_c;
+    std::vector<ChVector3d> m_node_pos;
+    std::vector<ChVector3d> m_node_vel;
+    std::vector<ChVector3d> m_node_force;
+    std::vector<ChVector3d> m_thread_forces;
+    std::vector<CachedBond> m_cached_bonds;
 };
 
 // -----------------------------------------------------------------------------

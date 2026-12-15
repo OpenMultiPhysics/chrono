@@ -15,6 +15,9 @@
 #ifndef CHMATTERPERIBBIMPLICIT_H
 #define CHMATTERPERIBBIMPLICIT_H
 
+#include <cstdint>
+#include <vector>
+
 #include "chrono_peridynamics/ChApiPeridynamics.h"
 #include "chrono_peridynamics/ChMatterPeridynamics.h"
 #include "chrono/solver/ChConstraintTwoGenericBoxed.h"
@@ -79,15 +82,27 @@ class ChApiPeridynamics ChMatterPeriBBimplicit
     /// maximum stretch for full breaking - after this, bonds will break. Default no break.
     double max_stretch_break = 1e30;
 
-    ChMatterPeriBBimplicit() {}
+    ChMatterPeriBBimplicit() = default;
+    ChMatterPeriBBimplicit(const ChMatterPeriBBimplicit& other);
+    ChMatterPeriBBimplicit& operator=(const ChMatterPeriBBimplicit& other);
 
     /// When doing quadrature, particle volumes that overlap with the horizon should be scaled
     /// proportionally to how much of their volume is really inside the horizon sphere. A simple
     /// and very often used approximation is the following 'fading' function.
     double VolumeCorrection(double dist, double horizon, double vol_size);
 
-    // Implement the function that adds the peridynamics force to each node, as a
-    // summation of all the effects of neighboring nodes.
+    /// Add a node to the particle cluster (invalidates flat evaluation cache).
+    virtual std::shared_ptr<ChNodePeri> AddNode(std::shared_ptr<ChNodePeri> node) override;
+
+    /// Remove a node from the particle cluster (invalidates flat evaluation cache).
+    virtual bool RemoveNode(std::shared_ptr<ChNodePeri> node) override;
+
+    /// Add a proximity bond between two nodes (invalidates flat evaluation cache when inserted).
+    virtual bool AddProximity(ChNodePeri* nodeA, ChNodePeri* nodeB) override;
+
+    virtual void SetupInitial() override;
+
+    // Implement the function that prepares per-bond stiffness and constraint data.
     virtual void ComputeForces() override;
 
     virtual unsigned int GetNumConstraints() override { return (unsigned int)bonds.size(); }
@@ -127,6 +142,37 @@ class ChApiPeridynamics ChMatterPeriBBimplicit
                                    ChStateDelta& v,
                                    const unsigned int off_L,
                                    ChVectorDynamic<>& L) override;
+
+  private:
+    struct CachedBond {
+        using BondMap = std::unordered_map<std::pair<ChNodePeri*, ChNodePeri*>, ChMatterDataPerBondBBimplicit>;
+        BondMap::iterator map_it;
+        ChMatterDataPerBondBBimplicit* bond = nullptr;
+        ChNodePeri* nodeA = nullptr;
+        ChNodePeri* nodeB = nullptr;
+        unsigned int idxA = 0;
+        unsigned int idxB = 0;
+        double old_sdist = 0.0;
+        double inv_old_sdist = 0.0;
+        double inv_old_sdist2 = 0.0;
+        double wVV_jk = 0.0;
+        uint8_t in_vol_accum = 0;
+        uint8_t broke_this_step = 0;
+    };
+
+    void InvalidateBondCache();
+    void EnsureBondCache();
+    void RebuildBondCache();
+
+    bool m_cache_valid = false;
+    bool m_vol_dirty = true;
+    double m_cached_k_bulk = -1.0;
+    size_t m_cached_nodes_size = 0;
+    size_t m_cached_bonds_size = 0;
+    std::vector<ChNodePeri*> m_cached_nodes;
+    std::vector<double> m_node_half_c;
+    std::vector<ChVector3d> m_node_pos;
+    std::vector<CachedBond> m_cached_bonds;
 };
 
 // -----------------------------------------------------------------------------

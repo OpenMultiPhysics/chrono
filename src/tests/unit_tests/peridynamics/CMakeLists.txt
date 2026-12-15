@@ -1,5 +1,6 @@
 set(TESTS
     utest_PERI_nodes_and_bonds
+    utest_PERI_bb_cache_and_fracture
 )
 
 set(LIBS
