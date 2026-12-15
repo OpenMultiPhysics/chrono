@@ -164,7 +164,16 @@ class ChApi ChElementHexaANCF_3813_9 : public ChElementANCF,
     /// Set Drucker-Prager hardening type.
     void SetDPType(int a) { m_DPHardening = a; }
     /// Set initial strain tensor per integration point of the 9-node element.
-    void SetCCPInitial(ChMatrixNM<double, 9, 8> mat) { m_CCPinv_Plast = mat; }
+    void SetCCPInitial(ChMatrixNM<double, 9, 8> mat) {
+        m_CCPinv_Plast = mat;
+        m_CCPinv_Plast_committed = mat;
+    }
+
+    /// Return the trial hardening parameter vector (one per integration point).
+    const ChVectorN<double, 8>& GetAlphaPlast() const { return m_Alpha_Plast; }
+
+    /// Return the committed step-start hardening parameter vector (one per integration point).
+    const ChVectorN<double, 8>& GetAlphaPlastCommitted() const { return m_Alpha_Plast_committed; }
 
     /// Calculate shape functions and their derivatives.
     ///   N = [N1, N2, N3, N4, ...]                               (1x11 row vector)
@@ -270,9 +279,11 @@ class ChApi ChElementHexaANCF_3813_9 : public ChElementANCF,
 
     double m_YieldStress;                     ///< plastic yield stress
     double m_HardeningSlope;                  ///< plastic hardening slope
-    ChVectorN<double, 8> m_Alpha_Plast;       ///< hardening alpha parameter
-    ChMatrixNM<double, 9, 8> m_CCPinv_Plast;  ///< strain tensor for each integration point
-    int m_InteCounter;                        ///< Integration point counter (up to 8)
+    ChVectorN<double, 8> m_Alpha_Plast;       ///< trial hardening alpha parameter
+    ChMatrixNM<double, 9, 8> m_CCPinv_Plast;  ///< trial plastic strain tensor for each integration point
+    ChVectorN<double, 8> m_Alpha_Plast_committed;       ///< committed step-start hardening alpha parameter
+    ChMatrixNM<double, 9, 8> m_CCPinv_Plast_committed;  ///< committed step-start plastic strain tensor per integration point
+    int m_InteCounter;                                  ///< Integration point counter (up to 8)
 
     ChVectorDynamic<double> m_DPVector1;  /// xtab of hardening parameter look-up table
     ChVectorDynamic<double> m_DPVector2;  /// ytab of hardening parameter look-up table
@@ -284,6 +295,9 @@ class ChApi ChElementHexaANCF_3813_9 : public ChElementANCF,
 
     /// Update this element.
     virtual void Update() override;
+
+    /// Commit trial plastic internal variables at the end of a converged step.
+    virtual void ElementUpdateEndStep(double time) override;
 
     /// Fill the D vector with the current states of the element nodes.
     virtual void GetStateBlock(ChVectorDynamic<>& mD) override;

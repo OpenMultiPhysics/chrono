@@ -54,12 +54,14 @@ ChElementHexaANCF_3813_9::ChElementHexaANCF_3813_9()
     m_d_dt.setZero();
 
     m_Alpha_Plast.setZero();
+    m_Alpha_Plast_committed.setZero();
 
     // No initial plastic deformation: C_p^{-1} = I at all integration points
     m_CCPinv_Plast.setZero();
     m_CCPinv_Plast.row(0).setOnes();
     m_CCPinv_Plast.row(4).setOnes();
     m_CCPinv_Plast.row(8).setOnes();
+    m_CCPinv_Plast_committed = m_CCPinv_Plast;
 
     m_DPVector1.setZero();
     m_DPVector2.setZero();
@@ -123,6 +125,8 @@ void ChElementHexaANCF_3813_9::SaveInternalState(ChCheckpointWriter& writer) con
 
     writer.Write(m_Alpha_Plast);
     writer.Write(m_CCPinv_Plast);
+    writer.Write(m_Alpha_Plast_committed);
+    writer.Write(m_CCPinv_Plast_committed);
 }
 
 void ChElementHexaANCF_3813_9::LoadInternalState(ChCheckpointReader& reader) {
@@ -130,6 +134,8 @@ void ChElementHexaANCF_3813_9::LoadInternalState(ChCheckpointReader& reader) {
 
     reader.Read(m_Alpha_Plast);
     reader.Read(m_CCPinv_Plast);
+    reader.Read(m_Alpha_Plast_committed);
+    reader.Read(m_CCPinv_Plast_committed);
 }
 
 void ChElementHexaANCF_3813_9::SetupInitial(ChSystem* system) {
@@ -512,17 +518,17 @@ void Brick9_Force::Evaluate(ChVectorN<double, 33>& result, const double x, const
             ChMatrixNM<double, 3, 3> MM2;     // Matrix from outer product of e2
             ChMatrixNM<double, 3, 3> MM3;     // Matrix from outer product of e3
 
-            // Obtain inverse of F^{pT}*F^{p} for plastic formulation
+            // Obtain inverse of F^{pT}*F^{p} from committed step-start plastic state
             if (m_element->m_Plasticity) {
-                CCPinv(0, 0) = m_element->m_CCPinv_Plast(0, m_element->m_InteCounter);
-                CCPinv(0, 1) = m_element->m_CCPinv_Plast(1, m_element->m_InteCounter);
-                CCPinv(0, 2) = m_element->m_CCPinv_Plast(2, m_element->m_InteCounter);
-                CCPinv(1, 0) = m_element->m_CCPinv_Plast(3, m_element->m_InteCounter);
-                CCPinv(1, 1) = m_element->m_CCPinv_Plast(4, m_element->m_InteCounter);
-                CCPinv(1, 2) = m_element->m_CCPinv_Plast(5, m_element->m_InteCounter);
-                CCPinv(2, 0) = m_element->m_CCPinv_Plast(6, m_element->m_InteCounter);
-                CCPinv(2, 1) = m_element->m_CCPinv_Plast(7, m_element->m_InteCounter);
-                CCPinv(2, 2) = m_element->m_CCPinv_Plast(8, m_element->m_InteCounter);
+                CCPinv(0, 0) = m_element->m_CCPinv_Plast_committed(0, m_element->m_InteCounter);
+                CCPinv(0, 1) = m_element->m_CCPinv_Plast_committed(1, m_element->m_InteCounter);
+                CCPinv(0, 2) = m_element->m_CCPinv_Plast_committed(2, m_element->m_InteCounter);
+                CCPinv(1, 0) = m_element->m_CCPinv_Plast_committed(3, m_element->m_InteCounter);
+                CCPinv(1, 1) = m_element->m_CCPinv_Plast_committed(4, m_element->m_InteCounter);
+                CCPinv(1, 2) = m_element->m_CCPinv_Plast_committed(5, m_element->m_InteCounter);
+                CCPinv(2, 0) = m_element->m_CCPinv_Plast_committed(6, m_element->m_InteCounter);
+                CCPinv(2, 1) = m_element->m_CCPinv_Plast_committed(7, m_element->m_InteCounter);
+                CCPinv(2, 2) = m_element->m_CCPinv_Plast_committed(8, m_element->m_InteCounter);
             } else {
                 CCPinv.setZero();
                 CCPinv(0, 0) = 1.0;
@@ -611,10 +617,8 @@ void Brick9_Force::Evaluate(ChVectorN<double, 33>& result, const double x, const
                         // Trial (elastic) deviatoric stress for yield function
                         double qtrial = std::sqrt(3.0) * J2Rt;
 
-                        // Evaluation of J2 yield function
-                        YieldFunc =
-                            qtrial - (m_element->m_YieldStress +
-                                      m_element->m_HardeningSlope * m_element->m_Alpha_Plast(m_element->m_InteCounter));
+                        // Evaluation of J2 yield function using committed step-start state
+                        YieldFunc = qtrial - (m_element->m_YieldStress + m_element->m_HardeningSlope * m_element->m_Alpha_Plast_committed(m_element->m_InteCounter));
 
                         // Set Yield flag to zero (within elastic range)
                         YieldFlag = 0;
@@ -652,11 +656,9 @@ void Brick9_Force::Evaluate(ChVectorN<double, 33>& result, const double x, const
                             ChMatrixNM<double, 3, 3> BEUP = lambda.x() * MM1 + lambda.y() * MM2 + lambda.z() * MM3;
                             CCPinv = FI * BEUP * FI.transpose();
 
-                            // Keep track of plastic variable alpha for each integration point
-                            m_element->m_Alpha_Plast(m_element->m_InteCounter) =
-                                m_element->m_Alpha_Plast(m_element->m_InteCounter) + DeltaGamma;
+                            // Store trial plastic state for this integration point
+                            m_element->m_Alpha_Plast(m_element->m_InteCounter) = m_element->m_Alpha_Plast_committed(m_element->m_InteCounter) + DeltaGamma;
 
-                            // Store plastic deformation tensor for each iteration
                             m_element->m_CCPinv_Plast(0, m_element->m_InteCounter) = CCPinv(0, 0);
                             m_element->m_CCPinv_Plast(1, m_element->m_InteCounter) = CCPinv(0, 1);
                             m_element->m_CCPinv_Plast(2, m_element->m_InteCounter) = CCPinv(0, 2);
@@ -666,6 +668,9 @@ void Brick9_Force::Evaluate(ChVectorN<double, 33>& result, const double x, const
                             m_element->m_CCPinv_Plast(6, m_element->m_InteCounter) = CCPinv(2, 0);
                             m_element->m_CCPinv_Plast(7, m_element->m_InteCounter) = CCPinv(2, 1);
                             m_element->m_CCPinv_Plast(8, m_element->m_InteCounter) = CCPinv(2, 2);
+                        } else {
+                            m_element->m_Alpha_Plast(m_element->m_InteCounter) = m_element->m_Alpha_Plast_committed(m_element->m_InteCounter);
+                            m_element->m_CCPinv_Plast.col(m_element->m_InteCounter) = m_element->m_CCPinv_Plast_committed.col(m_element->m_InteCounter);
                         }
                     } break;
 
@@ -739,9 +744,7 @@ void Brick9_Force::Evaluate(ChVectorN<double, 33>& result, const double x, const
 
                         // Yield function at trial stage
                         YieldFunc =
-                            J2Rt + eta * hydroP -
-                            gsi * (m_element->m_YieldStress +
-                                   m_element->m_HardeningSlope * m_element->m_Alpha_Plast(m_element->m_InteCounter));
+                            J2Rt + eta * hydroP - gsi * (m_element->m_YieldStress + m_element->m_HardeningSlope * m_element->m_Alpha_Plast_committed(m_element->m_InteCounter));
                         double SQRJ2T = J2Rt;
                         double PT = hydroP;
 
@@ -759,7 +762,7 @@ void Brick9_Force::Evaluate(ChVectorN<double, 33>& result, const double x, const
                                 double DDGamma =
                                     Yfunc1 / (G + K * eta * etab + gsi * gsi * m_element->m_HardeningSlope);
                                 DGamma = DGamma + DDGamma;
-                                double EpBar = m_element->m_Alpha_Plast(m_element->m_InteCounter) + gsi * DGamma;
+                                double EpBar = m_element->m_Alpha_Plast_committed(m_element->m_InteCounter) + gsi * DGamma;
                                 SQRJ2T = SQRJ2T - G * DGamma;
                                 double P = PT - K * etab * DGamma;
                                 Yfunc1 = SQRJ2T + eta * P -
@@ -777,14 +780,11 @@ void Brick9_Force::Evaluate(ChVectorN<double, 33>& result, const double x, const
 
                             if (Check_DP_Cone < 0.0) {  // Cone return mapping
                                 double Rtrial =
-                                    hydroP - beta1 * (m_element->m_YieldStress +
-                                                      m_element->m_HardeningSlope *
-                                                          m_element->m_Alpha_Plast(m_element->m_InteCounter));
+                                    hydroP - beta1 * (m_element->m_YieldStress + m_element->m_HardeningSlope * m_element->m_Alpha_Plast_committed(m_element->m_InteCounter));
                                 DeltaGamma = Rtrial / (K + alpha1 * beta1 * m_element->m_HardeningSlope);
 
-                                // Update plastic alpha parameter
-                                m_element->m_Alpha_Plast(m_element->m_InteCounter) =
-                                    m_element->m_Alpha_Plast(m_element->m_InteCounter) + alpha1 * DeltaGamma;
+                                // Store trial plastic alpha parameter
+                                m_element->m_Alpha_Plast(m_element->m_InteCounter) = m_element->m_Alpha_Plast_committed(m_element->m_InteCounter) + alpha1 * DeltaGamma;
 
                                 // Stress update
                                 StressK_eig(0) = hydroP - K * DeltaGamma;
@@ -794,9 +794,8 @@ void Brick9_Force::Evaluate(ChVectorN<double, 33>& result, const double x, const
                                 // Calculate update elastic logarithmic strain
                                 LogStrain = (1 / (3.0 * K)) * StressK_eig;
                             } else {
-                                // Update plastic alpha parameter
-                                m_element->m_Alpha_Plast(m_element->m_InteCounter) =
-                                    m_element->m_Alpha_Plast(m_element->m_InteCounter) + gsi * DeltaGamma;
+                                // Store trial plastic alpha parameter
+                                m_element->m_Alpha_Plast(m_element->m_InteCounter) = m_element->m_Alpha_Plast_committed(m_element->m_InteCounter) + gsi * DeltaGamma;
 
                                 // Deviatoric stress
                                 devStressUp = (1.0 - G * DeltaGamma / J2Rt) * devStress;
@@ -820,7 +819,7 @@ void Brick9_Force::Evaluate(ChVectorN<double, 33>& result, const double x, const
                             // Obtain plastic deformation tensor
                             CCPinv = FI * BEUP * FI.transpose();
 
-                            // Store plastic deformation tensor for each iteration
+                            // Store trial plastic deformation tensor for each iteration
                             m_element->m_CCPinv_Plast(0, m_element->m_InteCounter) = CCPinv(0, 0);
                             m_element->m_CCPinv_Plast(1, m_element->m_InteCounter) = CCPinv(0, 1);
                             m_element->m_CCPinv_Plast(2, m_element->m_InteCounter) = CCPinv(0, 2);
@@ -830,6 +829,9 @@ void Brick9_Force::Evaluate(ChVectorN<double, 33>& result, const double x, const
                             m_element->m_CCPinv_Plast(6, m_element->m_InteCounter) = CCPinv(2, 0);
                             m_element->m_CCPinv_Plast(7, m_element->m_InteCounter) = CCPinv(2, 1);
                             m_element->m_CCPinv_Plast(8, m_element->m_InteCounter) = CCPinv(2, 2);
+                        } else {
+                            m_element->m_Alpha_Plast(m_element->m_InteCounter) = m_element->m_Alpha_Plast_committed(m_element->m_InteCounter);
+                            m_element->m_CCPinv_Plast.col(m_element->m_InteCounter) = m_element->m_CCPinv_Plast_committed.col(m_element->m_InteCounter);
                         }
                     } break;
 
@@ -913,9 +915,7 @@ void Brick9_Force::Evaluate(ChVectorN<double, 33>& result, const double x, const
 
                         // DP yield function
                         YieldFunc =
-                            J2Rt + eta * hydroP -
-                            gsi * (m_element->m_YieldStress +
-                                   m_element->m_HardeningSlope * m_element->m_Alpha_Plast(m_element->m_InteCounter));
+                            J2Rt + eta * hydroP - gsi * (m_element->m_YieldStress + m_element->m_HardeningSlope * m_element->m_Alpha_Plast_committed(m_element->m_InteCounter));
 
                         // CAP yield function
                         hydroPt = beta1 * m_element->m_YieldStress;
@@ -925,7 +925,7 @@ void Brick9_Force::Evaluate(ChVectorN<double, 33>& result, const double x, const
                         double Hi;
 
                         // obtain "hardening parameter a"=MeanEffP and "first derivative of a" =Hi
-                        m_element->ComputeHardening(m_element->m_Alpha_Plast(m_element->m_InteCounter), MeanEffP, Hi);
+                        m_element->ComputeHardening(m_element->m_Alpha_Plast_committed(m_element->m_InteCounter), MeanEffP, Hi);
 
                         YieldFunc_Cap = (1.0 / (m_element->m_DPCapBeta * m_element->m_DPCapBeta)) *
                                             (hydroP - hydroPt + MeanEffP) * (hydroP - hydroPt + MeanEffP) +
@@ -934,7 +934,7 @@ void Brick9_Force::Evaluate(ChVectorN<double, 33>& result, const double x, const
 
                         double SQRJ2T = J2Rt;
                         double PT = hydroP;
-                        double EPBARN = m_element->m_Alpha_Plast(m_element->m_InteCounter);  // alphUp;
+                        double EPBARN = m_element->m_Alpha_Plast_committed(m_element->m_InteCounter);  // alphUp;
 
                         YieldFlag = 0;
                         FlagYieldType = 0;
@@ -954,7 +954,7 @@ void Brick9_Force::Evaluate(ChVectorN<double, 33>& result, const double x, const
                                     DGamma = DGamma + DDGamma;
                                     SQRJ2T = SQRJ2T - G * DGamma;
                                     double P = PT - K * etab * DGamma;
-                                    double EpBar = m_element->m_Alpha_Plast(m_element->m_InteCounter) + gsi * DGamma;
+                                    double EpBar = m_element->m_Alpha_Plast_committed(m_element->m_InteCounter) + gsi * DGamma;
                                     Yfunc1 = SQRJ2T + eta * P -
                                              gsi * (m_element->m_YieldStress + m_element->m_HardeningSlope * EpBar);
                                     if (std::abs(Yfunc1) < m_element->GetDPYieldTol())
@@ -971,9 +971,7 @@ void Brick9_Force::Evaluate(ChVectorN<double, 33>& result, const double x, const
                                 if (Check_DP_Cone < 0.0) {  // Cone return mapping
                                     FlagYieldType = 2;
                                     double Rtrial =
-                                        hydroP - beta1 * (m_element->m_YieldStress +
-                                                          m_element->m_HardeningSlope *
-                                                              m_element->m_Alpha_Plast(m_element->m_InteCounter));
+                                        hydroP - beta1 * (m_element->m_YieldStress + m_element->m_HardeningSlope * m_element->m_Alpha_Plast_committed(m_element->m_InteCounter));
                                     DeltaGamma = Rtrial / (K + alpha1 * beta1 * m_element->m_HardeningSlope);
 
                                     // Stress update
@@ -1235,6 +1233,9 @@ void Brick9_Force::Evaluate(ChVectorN<double, 33>& result, const double x, const
                             m_element->m_CCPinv_Plast(7, m_element->m_InteCounter) = CCPinv(2, 1);
                             m_element->m_CCPinv_Plast(8, m_element->m_InteCounter) = CCPinv(2, 2);
 
+                        } else {
+                            m_element->m_Alpha_Plast(m_element->m_InteCounter) = m_element->m_Alpha_Plast_committed(m_element->m_InteCounter);
+                            m_element->m_CCPinv_Plast.col(m_element->m_InteCounter) = m_element->m_CCPinv_Plast_committed.col(m_element->m_InteCounter);
                         }  // end if of Yield criteria
 
                         // if (FlagYieldType !=0 )
@@ -1572,15 +1573,15 @@ void Brick9_Jacobian::Evaluate(ChMatrixNM<double, 33, 33>& result, const double 
             ChMatrixNM<double, 3, 3> MM3;     // Matrix from outer product of e3
 
             if (m_element->m_Plasticity) {
-                CCPinv(0, 0) = m_element->m_CCPinv_Plast(0, m_element->m_InteCounter);
-                CCPinv(0, 1) = m_element->m_CCPinv_Plast(1, m_element->m_InteCounter);
-                CCPinv(0, 2) = m_element->m_CCPinv_Plast(2, m_element->m_InteCounter);
-                CCPinv(1, 0) = m_element->m_CCPinv_Plast(3, m_element->m_InteCounter);
-                CCPinv(1, 1) = m_element->m_CCPinv_Plast(4, m_element->m_InteCounter);
-                CCPinv(1, 2) = m_element->m_CCPinv_Plast(5, m_element->m_InteCounter);
-                CCPinv(2, 0) = m_element->m_CCPinv_Plast(6, m_element->m_InteCounter);
-                CCPinv(2, 1) = m_element->m_CCPinv_Plast(7, m_element->m_InteCounter);
-                CCPinv(2, 2) = m_element->m_CCPinv_Plast(8, m_element->m_InteCounter);
+                CCPinv(0, 0) = m_element->m_CCPinv_Plast_committed(0, m_element->m_InteCounter);
+                CCPinv(0, 1) = m_element->m_CCPinv_Plast_committed(1, m_element->m_InteCounter);
+                CCPinv(0, 2) = m_element->m_CCPinv_Plast_committed(2, m_element->m_InteCounter);
+                CCPinv(1, 0) = m_element->m_CCPinv_Plast_committed(3, m_element->m_InteCounter);
+                CCPinv(1, 1) = m_element->m_CCPinv_Plast_committed(4, m_element->m_InteCounter);
+                CCPinv(1, 2) = m_element->m_CCPinv_Plast_committed(5, m_element->m_InteCounter);
+                CCPinv(2, 0) = m_element->m_CCPinv_Plast_committed(6, m_element->m_InteCounter);
+                CCPinv(2, 1) = m_element->m_CCPinv_Plast_committed(7, m_element->m_InteCounter);
+                CCPinv(2, 2) = m_element->m_CCPinv_Plast_committed(8, m_element->m_InteCounter);
             } else {
                 CCPinv.setZero();
                 CCPinv(0, 0) = 1.0;
@@ -1677,9 +1678,7 @@ void Brick9_Jacobian::Evaluate(ChMatrixNM<double, 33, 33>& result, const double 
                         double qtrial = std::sqrt(3.0) * J2Rt;
 
                         // Evaluation of J2 yield function
-                        YieldFunc =
-                            qtrial - (m_element->m_YieldStress +
-                                      m_element->m_HardeningSlope * m_element->m_Alpha_Plast(m_element->m_InteCounter));
+                        YieldFunc = qtrial - (m_element->m_YieldStress + m_element->m_HardeningSlope * m_element->m_Alpha_Plast_committed(m_element->m_InteCounter));
 
                         // Set Yield flag to zero (within elastic range)
                         YieldFlag = 0;
@@ -1809,9 +1808,7 @@ void Brick9_Jacobian::Evaluate(ChMatrixNM<double, 33, 33>& result, const double 
 
                         // Yield function at trial stage
                         YieldFunc =
-                            J2Rt + eta * hydroP -
-                            gsi * (m_element->m_YieldStress +
-                                   m_element->m_HardeningSlope * m_element->m_Alpha_Plast(m_element->m_InteCounter));
+                            J2Rt + eta * hydroP - gsi * (m_element->m_YieldStress + m_element->m_HardeningSlope * m_element->m_Alpha_Plast_committed(m_element->m_InteCounter));
                         double SQRJ2T = J2Rt;
                         double PT = hydroP;
                         // If YieldFunc > 0.0 there is need for return mapping
@@ -1828,7 +1825,7 @@ void Brick9_Jacobian::Evaluate(ChMatrixNM<double, 33, 33>& result, const double 
                                 double DDGamma =
                                     Yfunc1 / (G + K * eta * etab + gsi * gsi * m_element->m_HardeningSlope);
                                 DGamma = DGamma + DDGamma;
-                                double EpBar = m_element->m_Alpha_Plast(m_element->m_InteCounter) + gsi * DGamma;
+                                double EpBar = m_element->m_Alpha_Plast_committed(m_element->m_InteCounter) + gsi * DGamma;
                                 SQRJ2T = SQRJ2T - G * DGamma;
                                 double P = PT - K * etab * DGamma;
                                 Yfunc1 = SQRJ2T + eta * P -
@@ -1848,9 +1845,7 @@ void Brick9_Jacobian::Evaluate(ChMatrixNM<double, 33, 33>& result, const double 
                             if (Check_DP_Cone < 0.0) {  // Cone return mapping
 
                                 double Rtrial =
-                                    hydroP - beta1 * (m_element->m_YieldStress +
-                                                      m_element->m_HardeningSlope *
-                                                          m_element->m_Alpha_Plast(m_element->m_InteCounter));
+                                    hydroP - beta1 * (m_element->m_YieldStress + m_element->m_HardeningSlope * m_element->m_Alpha_Plast_committed(m_element->m_InteCounter));
                                 DeltaGamma = Rtrial / (K + alpha1 * beta1 * m_element->m_HardeningSlope);
 
                                 // Stress update
@@ -1990,9 +1985,7 @@ void Brick9_Jacobian::Evaluate(ChMatrixNM<double, 33, 33>& result, const double 
 
                         // DP yield function
                         YieldFunc =
-                            J2Rt + eta * hydroP -
-                            gsi * (m_element->m_YieldStress +
-                                   m_element->m_HardeningSlope * m_element->m_Alpha_Plast(m_element->m_InteCounter));
+                            J2Rt + eta * hydroP - gsi * (m_element->m_YieldStress + m_element->m_HardeningSlope * m_element->m_Alpha_Plast_committed(m_element->m_InteCounter));
 
                         // CAP yield function
                         hydroPt = beta1 * m_element->m_YieldStress;
@@ -2006,11 +1999,11 @@ void Brick9_Jacobian::Evaluate(ChMatrixNM<double, 33, 33>& result, const double 
                         // int mm_DPVector_size=m_element->m_DPVector_size;
                         // double mm_DPCapBeta=m_element->m_DPCapBeta;
 
-                        // alphUp = m_element->m_Alpha_Plast(m_element->m_InteCounter);
+                        // alphUp = m_element->m_Alpha_Plast_committed(m_element->m_InteCounter);
                         // std::cout << "m_DPVector1" << mm_DPVector1 << "m_DPVector2" << mm_DPVector2 << std::endl;
 
                         // obtain "hardening parameter a"=MeanEffP and "first derivative of a" =Hi
-                        m_element->ComputeHardening(m_element->m_Alpha_Plast(m_element->m_InteCounter), MeanEffP, Hi);
+                        m_element->ComputeHardening(m_element->m_Alpha_Plast_committed(m_element->m_InteCounter), MeanEffP, Hi);
 
                         YieldFunc_Cap = (1.0 / (m_element->m_DPCapBeta * m_element->m_DPCapBeta)) *
                                             (hydroP - hydroPt + MeanEffP) * (hydroP - hydroPt + MeanEffP) +
@@ -2019,7 +2012,7 @@ void Brick9_Jacobian::Evaluate(ChMatrixNM<double, 33, 33>& result, const double 
 
                         double SQRJ2T = J2Rt;
                         double PT = hydroP;
-                        double EPBARN = m_element->m_Alpha_Plast(m_element->m_InteCounter);
+                        double EPBARN = m_element->m_Alpha_Plast_committed(m_element->m_InteCounter);
 
                         YieldFlag = 0;
                         FlagYieldType = 0;
@@ -2039,7 +2032,7 @@ void Brick9_Jacobian::Evaluate(ChMatrixNM<double, 33, 33>& result, const double 
                                     DGamma = DGamma + DDGamma;
                                     SQRJ2T = SQRJ2T - G * DGamma;
                                     double P = PT - K * etab * DGamma;
-                                    double EpBar = m_element->m_Alpha_Plast(m_element->m_InteCounter) + gsi * DGamma;
+                                    double EpBar = m_element->m_Alpha_Plast_committed(m_element->m_InteCounter) + gsi * DGamma;
                                     Yfunc1 = SQRJ2T + eta * P -
                                              gsi * (m_element->m_YieldStress + m_element->m_HardeningSlope * EpBar);
                                     if (std::abs(Yfunc1) < m_element->GetDPYieldTol())
@@ -2056,9 +2049,7 @@ void Brick9_Jacobian::Evaluate(ChMatrixNM<double, 33, 33>& result, const double 
                                 if (Check_DP_Cone < 0.0) {  // Cone return mapping
                                     FlagYieldType = 2;
                                     double Rtrial =
-                                        hydroP - beta1 * (m_element->m_YieldStress +
-                                                          m_element->m_HardeningSlope *
-                                                              m_element->m_Alpha_Plast(m_element->m_InteCounter));
+                                        hydroP - beta1 * (m_element->m_YieldStress + m_element->m_HardeningSlope * m_element->m_Alpha_Plast_committed(m_element->m_InteCounter));
                                     DeltaGamma = Rtrial / (K + alpha1 * beta1 * m_element->m_HardeningSlope);
 
                                     // Stress update
@@ -2589,6 +2580,10 @@ void Brick9_Jacobian::Evaluate(ChMatrixNM<double, 33, 33>& result, const double 
 
 // Compute the Jacobian of the internal forces
 void ChElementHexaANCF_3813_9::ComputeInternalJacobians(double Kfactor, double Rfactor) {
+    CalcCoordMatrix(m_d);
+    CalcCoordDtMatrix(m_d_dt);
+    m_ddT = m_d * m_d.transpose();
+
     m_JacobianMatrix.setZero();
     m_InteCounter = 0;
     Brick9_Jacobian formula(this, Kfactor, Rfactor);
@@ -2612,6 +2607,17 @@ void ChElementHexaANCF_3813_9::ComputeInternalJacobians(double Kfactor, double R
 // Update element at new time
 void ChElementHexaANCF_3813_9::Update() {
     ChElementGeneric::Update();
+}
+
+void ChElementHexaANCF_3813_9::ElementUpdateEndStep(double time) {
+    if (m_Plasticity && m_strain_form == StrainFormulation::Hencky) {
+        // Re-evaluate return mapping at converged nodal state because Newton or
+        // static solvers may accept a step without calling ComputeInternalForces again.
+        ChVectorDynamic<> Fi_tmp(33);
+        ComputeInternalForces(Fi_tmp);
+        m_Alpha_Plast_committed = m_Alpha_Plast;
+        m_CCPinv_Plast_committed = m_CCPinv_Plast;
+    }
 }
 
 // Fill the D vector (column matrix) with the current states at the nodes of the element, with proper ordering.

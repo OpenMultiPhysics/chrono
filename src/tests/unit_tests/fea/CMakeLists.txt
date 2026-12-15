@@ -49,6 +49,7 @@ set(TESTS
     utest_FEA_tetra10_patch
     utest_FEA_shell_reissner4_tangent
     utest_FEA_beam_iga_mass
+    utest_FEA_ANCFhexa_3813_9_plastic_step
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
