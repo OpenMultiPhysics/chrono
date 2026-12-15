@@ -56,10 +56,15 @@ double ChSolverPSOR::Solve(ChSystemDescriptor& sysd) {
     //    Average entries for friction constraints
     sysd.SchurComplementUpdateConstraints(true);
 
-    // 2)  Compute, for all items with variables, the initial guess for still unconstrained system: q = M^(-1)*fb
+    // 2)  Compute, for all items with variables, the initial guess for still unconstrained system: q = (c_a * M)^(-1)*fb
+    const double c_a = sysd.GetMassFactor();
+    const double inv_ca = 1.0 / c_a;
     for (const auto& var : variables) {
-        if (var->IsActive())
+        if (var->IsActive()) {
             var->ComputeMassInverseTimesVector(var->State(), var->Force());
+            if (c_a != 1.0)
+                var->State() *= inv_ca;
+        }
     }
 
     // 3)  For all items with variables, add the effect of initial (guessed)
@@ -135,9 +140,9 @@ double ChSolverPSOR::Solve(ChSystemDescriptor& sysd) {
                         double true_delta_0 = new_lambda_0 - old_lambda_friction[0];
                         double true_delta_1 = new_lambda_1 - old_lambda_friction[1];
                         double true_delta_2 = new_lambda_2 - old_lambda_friction[2];
-                        constraints[ic - 2]->IncrementState(true_delta_0);
-                        constraints[ic - 1]->IncrementState(true_delta_1);
-                        constraints[ic - 0]->IncrementState(true_delta_2);
+                        constraints[ic - 2]->IncrementState(inv_ca * true_delta_0);
+                        constraints[ic - 1]->IncrementState(inv_ca * true_delta_1);
+                        constraints[ic - 0]->IncrementState(inv_ca * true_delta_2);
 
                         if (normal) {
                             double new_lambda_normal = normal->GetLagrangeMultiplier();
@@ -145,7 +150,7 @@ double ChSolverPSOR::Solve(ChSystemDescriptor& sysd) {
                                 new_lambda_normal = m_shlambda * new_lambda_normal + (1.0 - m_shlambda) * old_lambda_normal;
                                 normal->SetLagrangeMultiplier(new_lambda_normal);
                             }
-                            normal->IncrementState(new_lambda_normal - old_lambda_normal);
+                            normal->IncrementState(inv_ca * (new_lambda_normal - old_lambda_normal));
                         }
 
                         candidate_violation =
@@ -173,7 +178,7 @@ double ChSolverPSOR::Solve(ChSystemDescriptor& sysd) {
                     }
 
                     double true_delta_0 = new_lambda_0 - old_lambda_friction[0];
-                    constraints[ic]->IncrementState(true_delta_0);
+                    constraints[ic]->IncrementState(inv_ca * true_delta_0);
 
                     candidate_violation = constraints[ic]->GetSchurComplement() * fabs(true_delta_0) / (m_omega * m_shlambda);
 
@@ -203,7 +208,7 @@ double ChSolverPSOR::Solve(ChSystemDescriptor& sysd) {
 
                     // For all items with variables, add the effect of incremented
                     // (and projected) lagrangian reactions:
-                    constraints[ic]->IncrementState(true_delta);
+                    constraints[ic]->IncrementState(inv_ca * true_delta);
 
                     candidate_violation = constraints[ic]->GetSchurComplement() * fabs(true_delta) / (m_omega * m_shlambda);
 

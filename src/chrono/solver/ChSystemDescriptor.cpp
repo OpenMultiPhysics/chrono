@@ -13,8 +13,13 @@
 // =============================================================================
 
 #include <iomanip>
+#include <typeinfo>
 
 #include "chrono/utils/ChConstants.h"
+#include "chrono/solver/ChConstraintNgeneric.h"
+#include "chrono/solver/ChConstraintThreeGeneric.h"
+#include "chrono/solver/ChConstraintTwoBodies.h"
+#include "chrono/solver/ChConstraintTwoGeneric.h"
 #include "chrono/solver/ChSystemDescriptor.h"
 
 namespace chrono {
@@ -51,6 +56,9 @@ bool ChSystemDescriptor::HasKRMBlocks() {
 }
 
 bool ChSystemDescriptor::SupportsSchurComplement() {
+    if (c_a <= 0)
+        return false;
+
     // if no KRM blocks, return true
     if (m_KRMblocks.size() == 0)
         return true;
@@ -456,6 +464,10 @@ void ChSystemDescriptor::SchurComplementUpdateConstraints(bool average) {
     for (unsigned int ic = 0; ic < n_c; ic++) {
         auto constr = m_constraints[ic];
         constr->UpdateAuxiliary();
+        if (c_a > 0 && c_a != 1.0) {
+            const double cfm = constr->GetComplianceTerm();
+            constr->SetSchurComplement((constr->GetSchurComplement() - cfm) / c_a + cfm);
+        }
 
         if (average && constr->GetMode() == ChConstraint::Mode::FRICTION) {
             g_friction[ic_friction] = constr->GetSchurComplement();
@@ -472,6 +484,8 @@ void ChSystemDescriptor::SchurComplementUpdateConstraints(bool average) {
 }
 
 void ChSystemDescriptor::SchurComplementIncrementVariables(const ChVectorDynamic<>* Mif) {
+    const double inv_ca = 1.0 / c_a;
+
     if (m_use_Minv) {
         ChSparseMatrix Cq(n_c, n_q);
         ChVectorDynamic<> l;
@@ -480,39 +494,41 @@ void ChSystemDescriptor::SchurComplementIncrementVariables(const ChVectorDynamic
         FromConstraintsToVector(l, true);
 
         if (Mif)
-            FromVectorToVariables(*Mif + m_Minv * Cq.transpose() * l);
+            FromVectorToVariables(*Mif + inv_ca * (m_Minv * (Cq.transpose() * l)));
         else
-            FromVectorToVariables(m_Minv * Cq.transpose() * l);
+            FromVectorToVariables(inv_ca * (m_Minv * (Cq.transpose() * l)));
 
         return;
     }
 
-    // set variables to M^(-1) * f
+    // set variables to (c_a * M)^(-1) * f
     if (Mif)
         FromVectorToVariables(*Mif);
 
-    // increment variables with M^(-1) * Cq' * l
+    // increment variables with (c_a * M)^(-1) * Cq' * l
     for (auto& constr : m_constraints) {
         if (constr->IsActive())
-            constr->IncrementState(constr->GetLagrangeMultiplier());
+            constr->IncrementState(inv_ca * constr->GetLagrangeMultiplier());
     }
 }
 
 void ChSystemDescriptor::SchurComplementIncrementVariables(const ChVectorDynamic<>& lvector) {
+    const double inv_ca = 1.0 / c_a;
+
     if (m_use_Minv) {
         ChSparseMatrix Cq(n_c, n_q);
         ChVectorDynamic<> q;
         Cq.setZero();
         PasteConstraintsJacobianMatrixInto(Cq);
         FromVariablesToVector(q, true);
-        q += m_Minv * Cq.transpose() * lvector;
+        q += inv_ca * (m_Minv * (Cq.transpose() * lvector));
         FromVectorToVariables(q);
         return;
     }
 
     for (unsigned int ic = 0; ic < m_constraints.size(); ic++) {
         if (m_constraints[ic]->IsActive())
-            m_constraints[ic]->IncrementState(lvector[ic]);
+            m_constraints[ic]->IncrementState(inv_ca * lvector[ic]);
     }
 }
 
@@ -527,6 +543,7 @@ void ChSystemDescriptor::SchurComplementProduct(ChVectorDynamic<>& result,
     assert(lvector.size() == CountActiveConstraints());
 
     result.setZero(n_c);
+    const double inv_ca = 1.0 / c_a;
 
     // Use the inverse mass matrix if provided
     //// TODO: take into account only active constraints
@@ -538,11 +555,14 @@ void ChSystemDescriptor::SchurComplementProduct(ChVectorDynamic<>& result,
         PasteConstraintsJacobianMatrixInto(Cq);
         PasteComplianceMatrixInto(E);
         if (idiag) {
-            ChMatrixDynamic<> N = Cq * m_Minv * Cq.transpose() - E;
+            ChMatrixDynamic<> N = Cq * m_Minv * Cq.transpose();
+            if (c_a != 1.0)
+                N *= inv_ca;
+            N -= E;
             *idiag = N.diagonal().cwiseInverse();
             result = N * lvector;
         } else {
-            result = (Cq * m_Minv * Cq.transpose() - E) * lvector;
+            result = inv_ca * (Cq * (m_Minv * (Cq.transpose() * lvector))) - E * lvector;
         }
         return;
     }
@@ -553,7 +573,7 @@ void ChSystemDescriptor::SchurComplementProduct(ChVectorDynamic<>& result,
             var->State().setZero();
     }
 
-    // 2 - calculate qb = M^(-1) * Cq' * l
+    // 2 - calculate qb = (c_a * M)^(-1) * Cq' * l
     //     Set result = -E*l.
     //     ATTENTION:  this loop cannot be parallelized, as concurrent writes to some q may happen.
     if (idiag)
@@ -565,9 +585,9 @@ void ChSystemDescriptor::SchurComplementProduct(ChVectorDynamic<>& result,
 
             double li = lvector(s_c);
 
-            // Compute qb += M^(-1) * Cq' * l_i
+            // Compute qb += (c_a * M)^(-1) * Cq' * l_i
             // NOTE: concurrent update to same q data, risk of collision if parallel
-            constr->IncrementState(li);
+            constr->IncrementState(inv_ca * li);
 
             // Add -E*l_i in result vector
             // NOTE: compliance term  cfm = -E, so   -E * l_i = cfm * l_i
@@ -581,7 +601,7 @@ void ChSystemDescriptor::SchurComplementProduct(ChVectorDynamic<>& result,
         }
     }
 
-    // 3 - Update result vector with Cq*qb = Cq * M^-1 * Cq' *l
+    // 3 - Update result vector with Cq*qb = Cq * (c_a * M)^-1 * Cq' * l
     for (const auto& constr : m_constraints) {
         if (constr->IsActive()) {
             result(constr->GetOffset()) += constr->ComputeJacobianTimesState();
@@ -591,6 +611,7 @@ void ChSystemDescriptor::SchurComplementProduct(ChVectorDynamic<>& result,
 
 void ChSystemDescriptor::SchurComplementRHS(ChVectorDynamic<>& result, ChVectorDynamic<>* Mif) {
     assert(SupportsSchurComplement());
+    const double inv_ca = 1.0 / c_a;
 
     // Use the inverse mass matrix if provided
     //// TODO: take into account only active constraints
@@ -602,8 +623,8 @@ void ChSystemDescriptor::SchurComplementRHS(ChVectorDynamic<>& result, ChVectorD
         BuildFbVector(f);
         BuildBiVector(b);
 
-        // Load q = M^(-1) * f into the variables, as in the block-diagonal case below
-        ChVectorDynamic<double> q = m_Minv * f;
+        // Load q = (c_a * M)^(-1) * f into the variables, as in the block-diagonal case below
+        ChVectorDynamic<double> q = inv_ca * (m_Minv * f);
         FromVectorToVariables(q);
         if (Mif)
             *Mif = q;
@@ -619,10 +640,13 @@ void ChSystemDescriptor::SchurComplementRHS(ChVectorDynamic<>& result, ChVectorD
         return;
     }
 
-    // Load q = M^(-1) * f for each variable
+    // Load q = (c_a * M)^(-1) * f for each variable
     for (const auto& var : m_variables) {
-        if (var->IsActive())
+        if (var->IsActive()) {
             var->ComputeMassInverseTimesVector(var->State(), var->Force());
+            if (c_a != 1.0)
+                var->State() *= inv_ca;
+        }
     }
 
     // Cache q = M^(-1)*f calculated above, if requested (resize as needed)

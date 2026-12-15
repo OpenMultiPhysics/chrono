@@ -47,6 +47,7 @@ SET(TESTS
     utest_CH_bushing_plastic
     utest_CH_link_lock_brake
     utest_CH_modal_mass
+    utest_CH_schur_mass_factor
 )
 
 if(CH_ENABLE_MODULE_PARDISO_MKL)

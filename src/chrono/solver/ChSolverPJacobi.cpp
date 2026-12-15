@@ -39,6 +39,10 @@ double ChSolverPJacobi::Solve(ChSystemDescriptor& sysd) {
             << "\n\nChSolverPJacobi: Can NOT use PJacobi solver if the system has a non-block diagonal mass matrix\n";
         throw std::runtime_error("ChSolverPJacobi: System descriptor has non-block diagonal mass matrix.");
     }
+    if (sysd.GetMassFactor() <= 0) {
+        std::cerr << "\n\nChSolverPJacobi: Can NOT use PJacobi solver if the mass factor is non-positive\n";
+        throw std::runtime_error("ChSolverPJacobi: System descriptor mass factor must be positive.");
+    }
 
     m_iterations = 0;
     maxviolation = 0;
@@ -48,12 +52,17 @@ double ChSolverPJacobi::Solve(ChSystemDescriptor& sysd) {
 
     // 1) Update auxiliary data in all constraints
     //    Average entries for friction constraints
-    sysd.SchurComplementUpdateConstraints(true);    
+    sysd.SchurComplementUpdateConstraints(true);
 
-    // 2) Compute, for all items with variables, the initial guess for still unconstrained system: q = M^(-1)*fb
+    // 2) Compute, for all items with variables, the initial guess for still unconstrained system: q = (c_a * M)^(-1)*fb
+    const double c_a = sysd.GetMassFactor();
+    const double inv_ca = 1.0 / c_a;
     for (const auto& var : variables) {
-        if (var->IsActive())
+        if (var->IsActive()) {
             var->ComputeMassInverseTimesVector(var->State(), var->Force());
+            if (c_a != 1.0)
+                var->State() *= inv_ca;
+        }
     }
 
     // 3) For all items with variables, add the effect of initial (guessed)
@@ -191,10 +200,10 @@ double ChSolverPJacobi::Solve(ChSystemDescriptor& sysd) {
             }
         }
 
-        // Now, after all deltas are updated, sweep through all constraints and increment  q += [invM][Cq]'* delta_l
+        // Now, after all deltas are updated, sweep through all constraints and increment  q += (c_a * M)^(-1)[Cq]'* delta_l
         sysd.SchurComplementIncrementVariables(delta_gammas);
         for (const auto& dn : delta_normals)
-            dn.first->IncrementState(dn.second);
+            dn.first->IncrementState(inv_ca * dn.second);
 
         // For recording into violation history, if debugging
         if (this->record_violation_history)
