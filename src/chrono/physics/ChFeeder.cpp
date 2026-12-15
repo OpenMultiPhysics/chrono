@@ -109,11 +109,12 @@ void ChFeeder::IntLoadConstraint_Ct(const unsigned int off, ChVectorDynamic<>& Q
                 ChContactable* contactobjB,       // second contactable object (may be nullptr)
                 int offset                        // offset of first constraint (normal component)
                 ) override {
-                // Modify the Ct term in Qc only if the contact is touching a feeder object:
-                if ((myfeeder->GetFeederObject().get() == contactobjA) ||
-                    (myfeeder->GetFeederObject().get() == contactobjB)) {
+                // Modify the Ct term in Qc only if the contact is touching the feeder object:
+                const auto feeder_obj = myfeeder->GetFeederObject().get();
+                const bool feeder_is_A = (feeder_obj == contactobjA);
+                if (feeder_obj && (feeder_is_A || (feeder_obj == contactobjB))) {
                     // position of contact respect to the vibration mode reference, defining the screw motion
-                    ChVector3d local_rad = myfeeder->reference.TransformPointParentToLocal(pB);
+                    ChVector3d local_rad = myfeeder->reference.TransformPointParentToLocal(feeder_is_A ? pA : pB);
                     // speed of the contact point, on the feeder (can be +/-), given the six values of the eigenvector
                     // screw motion
                     ChVector3d local_pseudovel =
@@ -123,21 +124,22 @@ void ChFeeder::IntLoadConstraint_Ct(const unsigned int off, ChVectorDynamic<>& Q
                     // speed in the reference of the contact
                     ChVector3d contact_pseudovel = plane_coord.transpose() * pseudovel;
 
-                    // The -Ct term to impose in the constraint.
-                    // Note on signs: the Ct term should be negative for imposing positive contact-relative velocity,
-                    // because of sign conventions in chrono.
-                    ChVector3d contact_Ct;
-
                     // Heuristic formula: compute the tangential imposed speed, assuming other object is hit/moved only
                     // in ascending direction, and assuming the speed is constant in all ascending phase (whereas it
                     // would be sinusoidal in reality, but would need some info on which point of the sinusoid, on
                     // average, is hit, and this might require some statistical data or some info like gravity
                     // acceleration and frequency, which are not needed in the simple formula below)
-
-                    if (contact_pseudovel.x() >= 0)
-                        contact_Ct = -contact_pseudovel;
-                    else
-                        contact_Ct = contact_pseudovel;
+                    //
+                    // Note on signs: plane_coord.col(0) points from A to B, so Cq * v = plane_coord^T * (vB - vA).
+                    // Imposing surface velocity +v_feed on the feeder requires Ct = -contact_pseudovel when the
+                    // feeder is objA and Ct = +contact_pseudovel when the feeder is objB. The outward normal component
+                    // of the feeder vibration mode (from feeder toward the other object) is +contact_pseudovel.x() when
+                    // feeder is A and -contact_pseudovel.x() when feeder is B. Flip sign only when this normal
+                    // component is strictly negative beyond collision normal noise, so purely tangential conveyance
+                    // (v_n == 0) does not flip on ~1e-16 normal noise.
+                    double v_n = feeder_is_A ? contact_pseudovel.x() : -contact_pseudovel.x();
+                    double tol = 1e-12 * std::max(1.0, contact_pseudovel.Length());
+                    ChVector3d contact_Ct = (feeder_is_A == (v_n >= -tol)) ? -contact_pseudovel : contact_pseudovel;
 
                     // Final touch: set the normal component of Ct as zero, to avoid unnecessary "pop corn" effect, that
                     // should tend to zero anyway in high frequency feeders:

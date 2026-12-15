@@ -130,3 +130,163 @@ TEST(ChFeeder, conveyor_sliding_and_rolling_contacts) {
     // the joint constraints are not affected by the feeder
     EXPECT_LT(max_pendulum_speed, 1e-4);
 }
+
+TEST(ChFeeder, feeder_as_objB_with_rotation) {
+    const double g = 9.81;
+    const double wz = -0.5;  // angular mode about Z around ref at (0, -2, 0) -> v_x = -wz * 2 = +1.0 at y = 0
+    const double vy = 0.4;   // upward normal component
+    const double half = 0.1;
+    const double mu = 0.5;
+    const double step = 1e-3;
+
+    ChSystemNSC sys;
+    sys.SetCollisionSystemType(ChCollisionSystem::Type::BULLET);
+    sys.SetGravitationalAcceleration(ChVector3d(0, -g, 0));
+    sys.GetSolver()->AsIterative()->SetMaxIterations(200);
+
+    auto mat = chrono_types::make_shared<ChContactMaterialNSC>();
+    mat->SetFriction((float)mu);
+
+    // Add conveyed box BEFORE the feeder plate so Bullet reports box as objA and plate as objB
+    auto box = chrono_types::make_shared<ChBodyEasyBox>(2 * half, 2 * half, 2 * half, 1000, false, true, mat);
+    box->SetPos(ChVector3d(0, half + 0.002, 0));
+    sys.AddBody(box);
+
+    auto plate = chrono_types::make_shared<ChBodyEasyBox>(4, 0.2, 2, 1000, false, true, mat);
+    plate->SetPos(ChVector3d(0, -0.1, 0));
+    plate->SetFixed(true);
+    sys.AddBody(plate);
+
+    auto feeder = chrono_types::make_shared<ChFeeder>();
+    feeder->SetFeederObject(plate);
+    feeder->SetFeederVibration(ChFramed(ChVector3d(0, -2, 0), QUNIT), 0, vy, 0, 0, 0, wz);
+    sys.Add(feeder);
+
+    struct PairRoleChecker : public ChContactContainer::ReportContactCallback {
+        ChContactable* plate_ptr = nullptr;
+        bool saw_as_A = false;
+        bool saw_as_B = false;
+        bool OnReportContact(const ChVector3d&,
+                             const ChVector3d&,
+                             const ChMatrix33<>&,
+                             double,
+                             double,
+                             const ChVector3d&,
+                             const ChVector3d&,
+                             ChContactable* objA,
+                             ChContactable* objB,
+                             int) override {
+            if (objA == plate_ptr)
+                saw_as_A = true;
+            if (objB == plate_ptr)
+                saw_as_B = true;
+            return true;
+        }
+    };
+
+    auto checker = chrono_types::make_shared<PairRoleChecker>();
+    checker->plate_ptr = plate.get();
+
+    while (sys.GetChTime() < 0.6 - step / 2) {
+        sys.DoStepDynamics(step);
+        sys.GetContactContainer()->ReportAllContacts(checker);
+    }
+
+    ASSERT_TRUE(checker->saw_as_B);
+    EXPECT_FALSE(checker->saw_as_A);
+
+    const double expected_vx = -wz * 2.0;  // (0,0,wz) x (0,2,0) = (1,0,0)
+    EXPECT_NEAR(box->GetPosDt().x(), expected_vx, 1e-2 * expected_vx);
+    EXPECT_NEAR(box->GetPosDt().z(), 0.0, 1e-2);
+    EXPECT_NEAR(box->GetPos().y(), half, 1e-3);
+}
+
+TEST(ChFeeder, tangential_only_vz_zero) {
+    const double g = 9.81;
+    const double vx = 0.2;
+    const double half = 0.1;
+    const double mu = 0.5;
+    const double step = 1e-3;
+
+    for (bool box_first : {false, true}) {
+        ChSystemNSC sys;
+        sys.SetCollisionSystemType(ChCollisionSystem::Type::BULLET);
+        sys.SetGravitationalAcceleration(ChVector3d(0, 0, -g));
+        sys.GetSolver()->AsIterative()->SetMaxIterations(200);
+
+        auto mat = chrono_types::make_shared<ChContactMaterialNSC>();
+        mat->SetFriction((float)mu);
+
+        auto plate = chrono_types::make_shared<ChBodyEasyBox>(4, 2, 0.2, 1000, false, true, mat);
+        plate->SetPos(ChVector3d(0, 0, -0.1));
+        plate->SetFixed(true);
+
+        auto box = chrono_types::make_shared<ChBodyEasyBox>(2 * half, 2 * half, 2 * half, 1000, false, true, mat);
+        box->SetPos(ChVector3d(0, 0, half + 0.002));
+
+        if (box_first) {
+            sys.AddBody(box);
+            sys.AddBody(plate);
+        } else {
+            sys.AddBody(plate);
+            sys.AddBody(box);
+        }
+
+        auto feeder = chrono_types::make_shared<ChFeeder>();
+        feeder->SetFeederObject(plate);
+        feeder->SetFeederVibration(ChFramed(), vx, 0, 0, 0, 0, 0);
+        sys.Add(feeder);
+
+        while (sys.GetChTime() < 0.4 - step / 2)
+            sys.DoStepDynamics(step);
+
+        EXPECT_NEAR(box->GetPosDt().x(), vx, 1e-3) << "box_first=" << box_first;
+        EXPECT_NEAR(box->GetPosDt().y(), 0.0, 1e-3) << "box_first=" << box_first;
+        EXPECT_NEAR(box->GetPos().z(), half, 1e-3) << "box_first=" << box_first;
+    }
+}
+
+TEST(ChFeeder, reversed_normal_vibration_uses_ascending_half_cycle) {
+    const double g = 9.81;
+    const double vx = 0.5;
+    const double vy = -0.5;  // points into the plate -> active half-cycle is -pseudovel = (-vx, +0.5, 0)
+    const double half = 0.1;
+    const double mu = 0.5;
+    const double step = 1e-3;
+
+    for (bool box_first : {false, true}) {
+        ChSystemNSC sys;
+        sys.SetCollisionSystemType(ChCollisionSystem::Type::BULLET);
+        sys.SetGravitationalAcceleration(ChVector3d(0, -g, 0));
+        sys.GetSolver()->AsIterative()->SetMaxIterations(200);
+
+        auto mat = chrono_types::make_shared<ChContactMaterialNSC>();
+        mat->SetFriction((float)mu);
+
+        auto plate = chrono_types::make_shared<ChBodyEasyBox>(4, 0.2, 2, 1000, false, true, mat);
+        plate->SetPos(ChVector3d(0, -0.1, 0));
+        plate->SetFixed(true);
+
+        auto box = chrono_types::make_shared<ChBodyEasyBox>(2 * half, 2 * half, 2 * half, 1000, false, true, mat);
+        box->SetPos(ChVector3d(0, half + 0.002, 0));
+
+        if (box_first) {
+            sys.AddBody(box);
+            sys.AddBody(plate);
+        } else {
+            sys.AddBody(plate);
+            sys.AddBody(box);
+        }
+
+        auto feeder = chrono_types::make_shared<ChFeeder>();
+        feeder->SetFeederObject(plate);
+        feeder->SetFeederVibration(ChFramed(), vx, vy, 0, 0, 0, 0);
+        sys.Add(feeder);
+
+        while (sys.GetChTime() < 0.4 - step / 2)
+            sys.DoStepDynamics(step);
+
+        EXPECT_NEAR(box->GetPosDt().x(), -vx, 1e-2) << "box_first=" << box_first;
+        EXPECT_NEAR(box->GetPosDt().z(), 0.0, 1e-2) << "box_first=" << box_first;
+    }
+}
