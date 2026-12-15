@@ -12,6 +12,8 @@
 // Authors: Radu Serban
 // =============================================================================
 
+#include <algorithm>
+
 #include "chrono/physics/ChHydraulicCircuit.h"
 
 namespace chrono {
@@ -49,31 +51,49 @@ Vec2 ChHydraulicCylinder::ComputeChamberLengths(double Delta_s) const {
 }
 
 Vec2 ChHydraulicCylinder::ComputeChamberVolumes(const Vec2& L) const {
-    return Vec2(A(0) * L(0), A(1) * L(1));
+    // Clamp chamber lengths below zero so piston over-travel collapses the chamber volume to zero rather than
+    // producing unphysical negative fluid volumes, while keeping ComputeChamberLengths signed for EvalForce.
+    return Vec2(A(0) * std::max(0.0, L(0)), A(1) * std::max(0.0, L(1)));
 }
 
+namespace {
+
+constexpr double kCylViscousDamping = 1e5;
+constexpr double kEndDamperStiffness = 1e7;
+constexpr double kEndDamperDamping = 5e3;
+constexpr double kEndDamperLength = 0.008;
+
+}  // namespace
+
 double ChHydraulicCylinder::EvalForce(const Vec2& p, double Delta_s, double sd) {
-    double c = 1e5;
-    double k_end_damper = 1e7;
-    double c_end_damper = 5e3;
-    double length_end_damper = 0.008;
     auto L = ComputeChamberLengths(Delta_s);
 
     length_exceeded = false;
     double force_end_damper = 0;
 
-    if (L(0) <= length_end_damper) {
+    if (L(0) <= kEndDamperLength) {
         // When l(0) is approaching zero, this end damper needs to increase the cylinder force, and,
         // thus it needs to have a positive sign.
-        force_end_damper = k_end_damper * (length_end_damper - L(0)) - c_end_damper * sd;
+        force_end_damper = kEndDamperStiffness * (kEndDamperLength - L(0)) - kEndDamperDamping * sd;
         length_exceeded = true;
-    } else if (L(1) <= length_end_damper) {
+    } else if (L(1) <= kEndDamperLength) {
         // Here, in turn, a negative force is required.
-        force_end_damper = -k_end_damper * (length_end_damper - L(1)) - c_end_damper * sd;
+        force_end_damper = -kEndDamperStiffness * (kEndDamperLength - L(1)) - kEndDamperDamping * sd;
         length_exceeded = true;
     }
 
-    return (p(0) * A(0) - p(1) * A(1)) - sd * c + force_end_damper;
+    return (p(0) * A(0) - p(1) * A(1)) - sd * kCylViscousDamping + force_end_damper;
+}
+
+void ChHydraulicCylinder::EvalForceDerivatives(double Delta_s, double& dF_ds, double& dF_dsd) const {
+    auto L = ComputeChamberLengths(Delta_s);
+    if (L(0) <= kEndDamperLength || L(1) <= kEndDamperLength) {
+        dF_ds = -kEndDamperStiffness;
+        dF_dsd = -(kCylViscousDamping + kEndDamperDamping);
+    } else {
+        dF_ds = 0.0;
+        dF_dsd = -kCylViscousDamping;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

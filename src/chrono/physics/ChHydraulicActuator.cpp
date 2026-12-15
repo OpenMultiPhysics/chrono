@@ -12,12 +12,32 @@
 // Authors: Radu Serban
 // =============================================================================
 
+#include <algorithm>
+
 #include "chrono/utils/ChUtils.h"
 #include "chrono/physics/ChHydraulicActuator.h"
 
 namespace chrono {
 
-ChHydraulicActuatorBase::ChHydraulicActuatorBase() : is_attached(false), s_0(0), s(0), sd(0), pP(7.6e6), pT(0.1e6), calculate_consistent_IC(false), F0(0) {}
+namespace {
+
+// Compute Be / V for a lumped oil volume composed of a hose volume Vh and a cylinder chamber volume Vc.
+// Clamping Vc >= 0 avoids negative chamber volumes, zero-volume poles, and negative effective bulk moduli
+// when piston over-travel pushes the displacement beyond the chamber length.
+double ComputeHydraulicStiffness(double Bo, double Bh, double Bc, double Vh, double Vc) {
+    double Vc_pos = std::max(0.0, Vc);
+    double Vh_pos = std::max(0.0, Vh);
+    double V = Vh_pos + Vc_pos;
+    if (V <= 0.0)
+        return 0.0;
+    double ooBe = 1.0 / Bo + (Vc_pos / V) / Bc + (Vh_pos / V) / Bh;
+    return (1.0 / ooBe) / V;
+}
+
+}  // namespace
+
+ChHydraulicActuatorBase::ChHydraulicActuatorBase()
+    : is_attached(false), m_body1(nullptr), m_body2(nullptr), s_0(0), s(0), sd(0), pP(7.6e6), pT(0.1e6), calculate_consistent_IC(false), F0(0) {}
 
 void ChHydraulicActuatorBase::SetPressures(double pump_pressure, double tank_pressure) {
     pP = pump_pressure;
@@ -44,6 +64,17 @@ void ChHydraulicActuatorBase::SetInitialLoad(double initial_load) {
     F0 = initial_load;
 }
 
+void ChHydraulicActuatorBase::SetupInitial() {
+    ChExternalDynamicsODE::SetupInitial();
+
+    if (is_attached) {
+        m_KRM_coupled.SetVariables({&m_body1->Variables(), &m_body2->Variables(), &Variables()});
+        unsigned int n = 12 + GetNumStates();
+        m_K.setZero(n, n);
+        m_R.setZero(n, n);
+    }
+}
+
 void ChHydraulicActuatorBase::SetupInitialState() {
     OnInitialize(cyl.p0, cyl.L0, dvalve.U0);
 
@@ -58,6 +89,7 @@ void ChHydraulicActuatorBase::Initialize(std::shared_ptr<ChBody> body1,  // firs
                                          ChVector3d loc2                 // location of connection point on body 2
 ) {
     is_attached = true;
+    ResetInitialization();
 
     // Cache connected bodies and body local connection points
     m_body1 = body1.get();
@@ -116,17 +148,19 @@ void ChHydraulicActuatorBase::Update(double time, UpdateFlags update_flags) {
     // This must be done before updating the external dynamics, so that the pressure rates (and their Jacobian) are
     // evaluated at the current actuator length and rate.
     ChVector3d dir;
+    ChVector3d vrel;
     if (is_attached) {
         m_aloc1 = m_body1->TransformPointLocalToParent(m_loc1);
         m_aloc2 = m_body2->TransformPointLocalToParent(m_loc2);
 
         auto avel1 = m_body1->PointSpeedLocalToParent(m_loc1);
         auto avel2 = m_body2->PointSpeedLocalToParent(m_loc2);
+        vrel = avel1 - avel2;
 
-        dir = (m_aloc1 - m_aloc2).GetNormalized();
-
-        s = (m_aloc1 - m_aloc2).Length();
-        sd = Vdot(dir, avel1 - avel2);
+        auto d = m_aloc1 - m_aloc2;
+        s = d.Length();
+        dir = (s > 1e-12) ? (d / s) : VNULL;
+        sd = Vdot(dir, vrel);
 
         ////std::cout << "time = " << time << "    s=" << s << "   sd=" << sd << std::endl;
     }
@@ -134,7 +168,7 @@ void ChHydraulicActuatorBase::Update(double time, UpdateFlags update_flags) {
     // Update the external dynamics
     ChExternalDynamicsODE::Update(time, update_flags);
 
-    // If the actuator is attached to bodies, calculate the generated force to the two bodies.
+    // If the actuator is attached to bodies, calculate the generated force and Jacobians for the two bodies.
     if (is_attached) {
         // Actuator force
         auto f = GetActuatorForce();
@@ -151,6 +185,97 @@ void ChHydraulicActuatorBase::Update(double time, UpdateFlags update_flags) {
         auto ltorque2 = m_body2->TransformDirectionParentToLocal(atorque2);  // applied torque (local frame)
         m_Qforce.segment(6, 3) = -force.eigen();
         m_Qforce.segment(9, 3) = ltorque2.eigen();
+
+        if (m_KRM_coupled.GetNumVariables() > 0) {
+            ComputeJacobians(f, dir, force, vrel);
+        }
+    }
+}
+
+void ChHydraulicActuatorBase::ComputeJacobians(double f, const ChVector3d& dir, const ChVector3d& force, const ChVector3d& vrel) {
+    if (s <= 1e-12) {
+        m_K.setZero();
+        m_R.setZero();
+        return;
+    }
+
+    const auto& R1 = m_body1->GetRotMat();
+    const auto& R2 = m_body2->GetRotMat();
+
+    // Point displacement Jacobians: delta(p_i) = Jp_i * delta(q_i), with delta(q_i) = [delta(x_i); delta(theta_local_i)]
+    ChMatrixNM<double, 3, 6> Jp1;
+    Jp1.block<3, 3>(0, 0).setIdentity();
+    Jp1.block<3, 3>(0, 3) = -R1 * ChStarMatrix33<>(m_loc1);
+
+    ChMatrixNM<double, 3, 6> Jp2;
+    Jp2.block<3, 3>(0, 0).setIdentity();
+    Jp2.block<3, 3>(0, 3) = -R2 * ChStarMatrix33<>(m_loc2);
+
+    ChMatrixNM<double, 3, 12> Jp;
+    Jp.block<3, 6>(0, 0) = Jp1;
+    Jp.block<3, 6>(0, 6) = -Jp2;
+
+    // Generalized direction vector g = [g1; g2] such that sd = g^T * w and Q_mech = f * g
+    ChVectorN<double, 12> g = Jp.transpose() * dir.eigen();
+
+    double df_ds = 0.0;
+    double df_dsd = 0.0;
+    cyl.EvalForceDerivatives(s - s_0, df_ds, df_dsd);
+
+    m_R.setZero();
+    m_R.topLeftCorner<12, 12>() = df_dsd * (g * g.transpose());
+
+    // Position Jacobian K_mech = dQ_mech/dq
+    m_K.setZero();
+    ChMatrix33<> P = (ChMatrix33<>(1.0) - dir.eigen() * dir.eigen().transpose()) / s;
+    ChVectorN<double, 12> dsd_dq = Jp.transpose() * (P * vrel).eigen();
+    dsd_dq.segment<3>(3) += Vcross(Vcross(m_body1->GetAngVelLocal(), m_loc1), m_body1->TransformDirectionParentToLocal(dir)).eigen();
+    dsd_dq.segment<3>(9) -= Vcross(Vcross(m_body2->GetAngVelLocal(), m_loc2), m_body2->TransformDirectionParentToLocal(dir)).eigen();
+
+    ChMatrixNM<double, 3, 12> dF1_dq = dir.eigen() * (df_ds * g + df_dsd * dsd_dq).transpose() + f * (P * Jp);
+    m_K.block<6, 12>(0, 0) = Jp1.transpose() * dF1_dq;
+    m_K.block<6, 12>(6, 0) = -Jp2.transpose() * dF1_dq;
+    m_K.block<3, 3>(3, 3) += ChStarMatrix33<>(m_loc1) * ChStarMatrix33<>(m_body1->TransformDirectionParentToLocal(force));
+    m_K.block<3, 3>(9, 9) += ChStarMatrix33<>(m_loc2) * ChStarMatrix33<>(m_body2->TransformDirectionParentToLocal(-force));
+
+    // Mechanical-ODE pressure coupling blocks (ODE states: U, p1, p2[, p3])
+    const auto& Ac = cyl.GetAreas();
+    m_R.block<12, 1>(0, 12 + 1) = Ac(0) * g;
+    m_R.block<12, 1>(0, 12 + 2) = -Ac(1) * g;
+
+    double Bo_c = 0.0;
+    double Bc_c = 0.0;
+    double k1 = 0.0;
+    double k2 = 0.0;
+    if (GetChamberCouplingParameters(Bo_c, Bc_c, k1, k2)) {
+        m_R.block<1, 12>(12 + 1, 0) = (-k1 * Ac(0)) * g.transpose();
+        m_R.block<1, 12>(12 + 2, 0) = (k2 * Ac(1)) * g.transpose();
+
+        auto Lc = cyl.ComputeChamberLengths(s - s_0);
+        const auto& rhs = GetRHS();
+        double dp1d_ds = (Lc(0) > 0.0) ? (-k1 * Ac(0) * (1.0 / Bo_c + 1.0 / Bc_c) * rhs(1)) : 0.0;
+        double dp2d_ds = (Lc(1) > 0.0) ? (k2 * Ac(1) * (1.0 / Bo_c + 1.0 / Bc_c) * rhs(2)) : 0.0;
+        m_K.block<1, 12>(12 + 1, 0) = dp1d_ds * g.transpose() + (-k1 * Ac(0)) * dsd_dq.transpose();
+        m_K.block<1, 12>(12 + 2, 0) = dp2d_ds * g.transpose() + (k2 * Ac(1)) * dsd_dq.transpose();
+    }
+}
+
+void ChHydraulicActuatorBase::InjectKRMMatrices(ChSystemDescriptor& descriptor) {
+    ChExternalDynamicsODE::InjectKRMMatrices(descriptor);
+    if (is_attached && m_KRM_coupled.GetNumVariables() > 0) {
+        descriptor.InsertKRMBlock(&m_KRM_coupled);
+    }
+}
+
+void ChHydraulicActuatorBase::LoadKRMMatrices(double Kfactor, double Rfactor, double Mfactor) {
+    ChExternalDynamicsODE::LoadKRMMatrices(Kfactor, Rfactor, Mfactor);
+    if (is_attached && m_KRM_coupled.GetNumVariables() > 0) {
+        if (!IsActive()) {
+            m_KRM_coupled.GetMatrix().setZero();
+            return;
+        }
+        // Recall to flip sign to load K = -dQ/dq and R = -dQ/dv (the ODE diagonal block is loaded by ChExternalDynamicsODE).
+        m_KRM_coupled.GetMatrix() = -Kfactor * m_K - Rfactor * m_R;
     }
 }
 
@@ -272,29 +397,32 @@ Vec2 ChHydraulicActuator2::ExtractCylinderPressures() const {
     return Vec2(y(1), y(2));
 }
 
+bool ChHydraulicActuator2::GetChamberCouplingParameters(double& Bo_out, double& Bc_out, double& k1_out, double& k2_out) const {
+    auto Lc = cyl.ComputeChamberLengths(s - s_0);
+    auto Vc = cyl.ComputeChamberVolumes(Lc);
+    Bo_out = Bo;
+    Bc_out = Bc;
+    k1_out = ComputeHydraulicStiffness(Bo, Bh, Bc, hose1V, Vc(0));
+    k2_out = ComputeHydraulicStiffness(Bo, Bh, Bc, hose2V, Vc(1));
+    return true;
+}
+
 Vec2 ChHydraulicActuator2::EvaluatePressureRates(double t, const Vec2& p, double U) {
     const auto& Ac = cyl.GetAreas();
     auto Lc = cyl.ComputeChamberLengths(s - s_0);
     auto Vc = cyl.ComputeChamberVolumes(Lc);
 
-    // Compute volumes
-    Vec2 V(hose1V + Vc(0), hose2V + Vc(1));
-
-    // Compute bulk modulus
-    double ooBo = 1.0 / Bo;
-    double ooBc = 1.0 / Bc;
-    double ooBh = 1.0 / Bh;
-    double ooBe1 = ooBo + (Vc(0) / V(0)) * ooBc + (hose1V / V(0)) * ooBh;
-    double ooBe2 = ooBo + (Vc(1) / V(1)) * ooBc + (hose2V / V(1)) * ooBh;
-    Vec2 Be(1.0 / ooBe1, 1.0 / ooBe2);
+    // Compute effective hydraulic stiffness (Be / V)
+    double k1 = ComputeHydraulicStiffness(Bo, Bh, Bc, hose1V, Vc(0));
+    double k2 = ComputeHydraulicStiffness(Bo, Bh, Bc, hose2V, Vc(1));
 
     // Compute volume flows
     auto Q = dvalve.ComputeVolumeFlows(U, p.segment(0, 2), pP, pT);
 
     // Compute pressure rates
     Vec2 pd;
-    pd(0) = (Be(0) / V(0)) * (Q(0) - Ac(0) * sd);
-    pd(1) = (Be(1) / V(1)) * (Ac(1) * sd - Q(1));
+    pd(0) = k1 * (Q(0) - Ac(0) * sd);
+    pd(1) = k2 * (Ac(1) * sd - Q(1));
     return pd;
 }
 
@@ -379,22 +507,25 @@ Vec2 ChHydraulicActuator3::ExtractCylinderPressures() const {
     return Vec2(y(1), y(2));
 }
 
+bool ChHydraulicActuator3::GetChamberCouplingParameters(double& Bo_out, double& Bc_out, double& k1_out, double& k2_out) const {
+    auto Lc = cyl.ComputeChamberLengths(s - s_0);
+    auto Vc = cyl.ComputeChamberVolumes(Lc);
+    Bo_out = Bo;
+    Bc_out = Bc;
+    k1_out = ComputeHydraulicStiffness(Bo, Bh, Bc, hose1V, Vc(0));
+    k2_out = ComputeHydraulicStiffness(Bo, Bh, Bc, hose2V, Vc(1));
+    return true;
+}
+
 Vec3 ChHydraulicActuator3::EvaluatePressureRates(double t, const Vec3& p, double U) {
     const auto& Ac = cyl.GetAreas();
     auto Lc = cyl.ComputeChamberLengths(s - s_0);
     auto Vc = cyl.ComputeChamberVolumes(Lc);
 
-    // Compute volumes
-    Vec3 V(hose1V + Vc(0), hose2V + Vc(1), hose3V);
-
-    // Compute bulk modulus
-    double ooBo = 1.0 / Bo;
-    double ooBc = 1.0 / Bc;
-    double ooBh = 1.0 / Bh;
-    double ooBe1 = ooBo + (Vc(0) / V(0)) * ooBc + (hose1V / V(0)) * ooBh;
-    double ooBe2 = ooBo + (Vc(1) / V(1)) * ooBc + (hose2V / V(1)) * ooBh;
-    double ooBe3 = ooBo + ooBh;
-    Vec3 Be(1.0 / ooBe1, 1.0 / ooBe2, 1.0 / ooBe3);
+    // Compute effective hydraulic stiffness (Be / V)
+    double k1 = ComputeHydraulicStiffness(Bo, Bh, Bc, hose1V, Vc(0));
+    double k2 = ComputeHydraulicStiffness(Bo, Bh, Bc, hose2V, Vc(1));
+    double k3 = ComputeHydraulicStiffness(Bo, Bh, Bc, hose3V, 0.0);
 
     // Compute volume flows
     auto Q = dvalve.ComputeVolumeFlows(U, Vec2(p(2), p(1)), pP, pT);
@@ -402,9 +533,9 @@ Vec3 ChHydraulicActuator3::EvaluatePressureRates(double t, const Vec3& p, double
 
     // Compute pressure rates
     Vec3 pd;
-    pd(0) = (Be(0) / V(0)) * (Q31 - Ac(0) * sd);
-    pd(1) = (Be(1) / V(1)) * (Ac(1) * sd - Q(1));
-    pd(2) = (Be(2) / V(2)) * (Q(0) - Q31);
+    pd(0) = k1 * (Q31 - Ac(0) * sd);
+    pd(1) = k2 * (Ac(1) * sd - Q(1));
+    pd(2) = k3 * (Q(0) - Q31);
     return pd;
 }
 

@@ -75,6 +75,9 @@ class ChApi ChHydraulicCylinder {
     /// Evaluate the force at the rod.
     double EvalForce(const Vec2& p, double Delta_s, double sd);
 
+    /// Evaluate the derivatives of the rod force with respect to stroke displacement and rate.
+    void EvalForceDerivatives(double Delta_s, double& dF_ds, double& dF_dsd) const;
+
   private:
     double pistonD;  ///< piston diameter [m]
     double rodD;     ///< piston rod diameter [m]

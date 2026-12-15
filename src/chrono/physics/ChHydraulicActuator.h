@@ -114,6 +114,9 @@ class ChApi ChHydraulicActuatorBase : public ChExternalDynamicsODE {
   protected:
     ChHydraulicActuatorBase();
 
+    /// Initialization phase 1: size the ODE states and allocate the coupled KRM block.
+    virtual void SetupInitial() override;
+
     /// Initialization phase 2: process the initial cylinder pressures and valve displacement (see OnInitialize), then
     /// load the initial conditions.
     virtual void SetupInitialState() override;
@@ -129,6 +132,9 @@ class ChApi ChHydraulicActuatorBase : public ChExternalDynamicsODE {
     /// Extract cylinder pressures from current state.
     virtual Vec2 ExtractCylinderPressures() const = 0;
 
+    /// Return chamber bulk moduli and effective hydraulic stiffnesses (Be/V) for Jacobian coupling.
+    virtual bool GetChamberCouplingParameters(double& Bo_out, double& Bc_out, double& k1_out, double& k2_out) const { return false; }
+
     /// Get current actuator input.
     double GetInput(double t) const;
 
@@ -138,8 +144,17 @@ class ChApi ChHydraulicActuatorBase : public ChExternalDynamicsODE {
     /// Update the physics item at current state.
     virtual void Update(double time, UpdateFlags update_flags) override;
 
+    /// Inject KRM blocks (ODE block and, when attached, body-actuator coupling block).
+    virtual void InjectKRMMatrices(ChSystemDescriptor& descriptor) override;
+
+    /// Load KRM matrices at current state.
+    virtual void LoadKRMMatrices(double Kfactor, double Rfactor, double Mfactor) override;
+
     /// Load generalized forces.
     virtual void IntLoadResidual_F(const unsigned int off, ChVectorDynamic<>& R, const double c) override;
+
+    /// Compute analytical position and velocity Jacobians (dQ/dq and dQ/dw) for the attached system.
+    void ComputeJacobians(double f, const ChVector3d& dir, const ChVector3d& force, const ChVector3d& vrel);
 
     bool is_attached;            ///< true if actuator attached to bodies
     ChBody* m_body1;             ///< first connected body
@@ -149,6 +164,9 @@ class ChApi ChHydraulicActuatorBase : public ChExternalDynamicsODE {
     ChVector3d m_aloc1;          ///< point on body 1 (global frame)
     ChVector3d m_aloc2;          ///< point on body 2 (global frame)
     ChVectorDynamic<> m_Qforce;  ///< generalized forcing terms
+    ChKRMBlock m_KRM_coupled;    ///< KRM block coupling body1, body2, and actuator ODE states
+    ChMatrixDynamic<> m_K;       ///< position Jacobian (dQ/dq) over [body1, body2, ODE states]
+    ChMatrixDynamic<> m_R;       ///< velocity/state Jacobian (dQ/dv) over [body1, body2, ODE states]
 
     ChHydraulicCylinder cyl;                ///< hydraulic cylinder
     ChHydraulicDirectionalValve4x3 dvalve;  ///< directional valve
@@ -234,6 +252,9 @@ class ChApi ChHydraulicActuator2 : public ChHydraulicActuatorBase {
 
     /// Extract cylinder pressures from current state.
     virtual Vec2 ExtractCylinderPressures() const override;
+
+    /// Return chamber bulk moduli and effective hydraulic stiffnesses (Be/V) for Jacobian coupling.
+    virtual bool GetChamberCouplingParameters(double& Bo_out, double& Bc_out, double& k1_out, double& k2_out) const override;
 
     /// Evaluate pressure rates at current state.
     Vec2 EvaluatePressureRates(double t, const Vec2& p, double U);
@@ -324,6 +345,9 @@ class ChApi ChHydraulicActuator3 : public ChHydraulicActuatorBase {
 
     /// Extract cylinder pressures from current state.
     virtual Vec2 ExtractCylinderPressures() const override;
+
+    /// Return chamber bulk moduli and effective hydraulic stiffnesses (Be/V) for Jacobian coupling.
+    virtual bool GetChamberCouplingParameters(double& Bo_out, double& Bc_out, double& k1_out, double& k2_out) const override;
 
     /// Evaluate pressure rates at current state.
     Vec3 EvaluatePressureRates(double t, const Vec3& p, double U);
