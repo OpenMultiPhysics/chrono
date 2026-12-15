@@ -257,8 +257,8 @@ void ChMatterPeriBBimplicit::ComputeForces() {
             }
 
             if (local_broke) {
-#pragma omp atomic write
-                any_broken = 1;
+#pragma omp atomic
+                any_broken += 1;
             }
         }
     } else {
