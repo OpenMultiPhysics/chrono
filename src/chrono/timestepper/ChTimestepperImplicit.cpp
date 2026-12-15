@@ -12,7 +12,9 @@
 // Authors: Radu Serban
 // =============================================================================
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <sstream>
 
 #include "chrono/timestepper/ChTimestepperImplicit.h"
@@ -180,12 +182,16 @@ void ChTimestepperImplicit::OnAdvance(double dt) {
         h = std::min(h, dt);
     }
 
+    bool force_full_newton = false;
+    bool solve_failed = false;
+    bool solve_used_setup = false;
+
     // Loop until reaching final time
     while (true) {
         // With a Jacobian update at every step (or iteration), set up the matrix already for the prediction of the new
         // state, so that no factorization of an earlier step (possibly of a different problem structure, if the system
         // was changed without being flagged as modified) is used. The first Newton iteration then reuses it.
-        if (jacobian_update_method == JacobianUpdate::EVERY_STEP || jacobian_update_method == JacobianUpdate::EVERY_ITERATION)
+        if (force_full_newton || jacobian_update_method == JacobianUpdate::EVERY_STEP || jacobian_update_method == JacobianUpdate::EVERY_ITERATION)
             call_setup = true;
 
         unsigned int num_setups_before = num_step_setups;
@@ -195,34 +201,52 @@ void ChTimestepperImplicit::OnAdvance(double dt) {
         Ds_nrm_hist.fill(0.0);
         Dl_nrm_hist.fill(0.0);
         bool converged = false;
+        solve_failed = false;
+        solve_used_setup = false;
         jacobian_is_current = (num_step_setups > num_setups_before) && !call_setup;  // set up for the prediction
+
+        double R_scale = 1.0;
+        double C_scale = 1.0;
+        double Ds_scale = 1.0;
 
         unsigned int iteration;
         for (iteration = 0; iteration < max_iters; iteration++) {
             // Check if a Jacobian update is required
             if (jacobian_update_method == JacobianUpdate::EVERY_STEP && iteration == 0 && !jacobian_is_current)
                 call_setup = true;
-            if (jacobian_update_method == JacobianUpdate::EVERY_ITERATION)
+            if (force_full_newton || jacobian_update_method == JacobianUpdate::EVERY_ITERATION)
                 call_setup = true;
 
             if (verbose && call_setup)
                 cout << "  Call Setup" << endl;
 
+            Ds_nrm = 0.0;
+            Dl_nrm = 0.0;
+
             // Solve linear system and increment state
             Increment();
 
+            // Increment iteration and setup counters
+            solve_used_setup = call_setup;
+            num_step_iters++;
+            if (solve_used_setup)
+                num_step_setups++;
+
+            if (!Ds.allFinite() || !Dl.allFinite() || !std::isfinite(Ds_nrm)) {
+                if (jacobian_update_method != JacobianUpdate::NEVER)
+                    call_setup = true;
+                solve_failed = true;
+                break;
+            }
+
             // If the Jacobian was updated at this iteration, mark it as up-to-date.
             // The sparsity pattern does not change during a step, so further Setup calls need no analyze phase.
-            if (call_setup) {
+            if (solve_used_setup) {
                 jacobian_is_current = true;
                 call_analyze = false;
             }
 
-            // Increment counters
-            num_step_iters++;
             num_step_solves++;
-            if (call_setup)
-                num_step_setups++;
 
             // Set call_setup to 'false' (for JacobianUpdate::NEVER)
             call_setup = false;
@@ -234,11 +258,31 @@ void ChTimestepperImplicit::OnAdvance(double dt) {
                 break;
             }
 
+            if (!std::isfinite(R_nrm) || !std::isfinite(C_nrm) || !std::isfinite(Ds_nrm) || !std::isfinite(Dl_nrm)) {
+                break;
+            }
+
+            if (iteration == 0) {
+                R_scale = std::max(R_nrm, 1.0);
+                C_scale = std::max(C_nrm, 1.0);
+                Ds_scale = std::max(Ds_nrm_hist[0], 1.0);
+            } else if (!force_full_newton && jacobian_update_method != JacobianUpdate::EVERY_ITERATION && jacobian_update_method != JacobianUpdate::NEVER) {
+                // Abort modified Newton immediately on rapid divergence so a clean full-Newton retry can run
+                // from (X, V, T) before iterates grow toward floating-point overflow.
+                if (R_nrm > 100.0 * R_scale || C_nrm > 100.0 * C_scale || Ds_nrm_hist[iteration % 3] > 100.0 * Ds_scale) {
+                    break;
+                }
+            }
+
             // With an out-of-date Jacobian, re-evaluate it at the next iteration if the updates do not decrease fast
             // enough to pass the update test (|Ds|_WRMS < 1) within the remaining iterations
-            if (jacobian_update_method != JacobianUpdate::NEVER && iteration > 0 &&
-                !NewtonRateSufficient(Ds_nrm, Ds_nrm_hist[iteration % 3] / Ds_nrm_hist[(iteration - 1) % 3], max_iters - 1 - iteration, 1.0))
-                call_setup = true;
+            if (!force_full_newton && jacobian_update_method != JacobianUpdate::EVERY_ITERATION && jacobian_update_method != JacobianUpdate::NEVER && iteration > 0) {
+                const double Ds_prev = Ds_nrm_hist[(iteration - 1) % 3];
+                const double rate = (Ds_prev > 0.0) ? (Ds_nrm_hist[iteration % 3] / Ds_prev) : 1.0;
+                const unsigned int lookahead = std::min(max_iters - 1 - iteration, 4u);
+                if (!NewtonRateSufficient(Ds_nrm, rate, lookahead, 1.0))
+                    call_setup = true;
+            }
         }
 
         if (converged) {
@@ -265,19 +309,20 @@ void ChTimestepperImplicit::OnAdvance(double dt) {
 
             // accept step
             AcceptStep();
+            force_full_newton = false;
 
-        } else if (!jacobian_is_current && jacobian_update_method != JacobianUpdate::NEVER) {
-            // ------ Newton did not converge,
-            //        but Jacobian is out-of-date and we can re-evaluate it
+        } else if (!force_full_newton && jacobian_update_method != JacobianUpdate::EVERY_ITERATION && jacobian_update_method != JacobianUpdate::NEVER &&
+                   !(solve_failed && iteration == 0 && solve_used_setup)) {
+            // ------ Modified Newton did not converge; re-attempt cleanly from (X, V, T) with full Newton
 
             // reset the count of successive successful steps
             num_successful_steps = 0;
 
-            // re-attempt step with updated Jacobian
+            // re-attempt step with full Newton
             if (verbose)
-                cout << "  Re-attempt step with updated matrix." << endl;
+                cout << "  Re-attempt step with full Newton." << endl;
 
-            // force a Jacobian update (for JacobianUpdate::AUTOMATIC)
+            force_full_newton = true;
             call_setup = true;
 
         } else if (step_control) {
@@ -304,6 +349,7 @@ void ChTimestepperImplicit::OnAdvance(double dt) {
                 throw std::runtime_error("Reached minimum allowable step size (" + report + ").");
             }
 
+            force_full_newton = false;
             call_setup = true;
 
         } else {
@@ -337,6 +383,7 @@ void ChTimestepperImplicit::OnAdvance(double dt) {
 
             // accept step
             AcceptStep();
+            force_full_newton = false;
         }
 
         // If successfully reaching end of step (this can only happen if Newton converged or was terminated),
@@ -350,8 +397,10 @@ void ChTimestepperImplicit::OnAdvance(double dt) {
 
     FinalizeStep();
 
-    // Reset call_setup to false, in case it is modified from outside the integrator
-    call_setup = false;
+    // Reset call_setup to false, in case it is modified from outside the integrator,
+    // unless a linear solver failure left a setup pending for the next step.
+    if (!(solve_failed && (jacobian_update_method != JacobianUpdate::NEVER || solve_used_setup)))
+        call_setup = false;
 }
 
 // Check convergence of Newton process.
@@ -496,17 +545,23 @@ void ChTimestepperImplicit::PredictVelocity(ChIntegrableIIorder* integrable,
         call_setup,                                   // set up the matrix if requested
         call_analyze                                  // analyze sparsity if requested
     );
+    ChStateDelta v_try = v_guess + Dv;
+    const bool ok = success && Dv.allFinite() && Dl_pred.allFinite() && v_try.allFinite();
     if (call_setup) {
-        if (success) {
+        if (ok) {
             call_setup = false;
             call_analyze = false;
         }
         num_step_setups++;
     }
-    if (success)
+    if (ok) {
         num_step_solves++;
-
-    v_new = v_guess + Dv;
+        v_new = v_try;
+    } else {
+        v_new = v_guess;
+        if (!v_new.allFinite())
+            v_new = v;
+    }
 }
 
 std::string ChTimestepperImplicit::GetJacobianUpdateMethodAsString(JacobianUpdate jacobian_update) {
@@ -538,33 +593,67 @@ void ChTimestepperEulerImplicit::OnAdvance(double dt) {
     integrable->StateSetup(X, V, A);
 
     // setup auxiliary vectors
-    Ds.setZero(integrable->GetNumCoordsVelLevel(), integrable);
-    Dl.setZero(integrable->GetNumConstraints());
+    const unsigned int nv = integrable->GetNumCoordsVelLevel();
+    const unsigned int nc = integrable->GetNumConstraints();
+    Ds.setZero(nv, integrable);
+    Dl.setZero(nc);
     Xnew.setZero(integrable->GetNumCoordsPosLevel(), integrable);
-    Vnew.setZero(integrable->GetNumCoordsVelLevel(), integrable);
-    R.setZero(integrable->GetNumCoordsVelLevel());
-    Qc.setZero(integrable->GetNumConstraints());
-    L.setZero(integrable->GetNumConstraints());
+    Vnew.setZero(nv, integrable);
+    R.setZero(nv);
+    Qc.setZero(nc);
+    L.setZero(nc);
+    Ds_nrm = 0.0;
+    Dl_nrm = 0.0;
 
     integrable->StateGather(X, V, T);  // state <- system
 
-    // Predict v_new with a linearized step, x_new = X + dt*v_new, as warm start. The matrix is set up in every step, so
-    // that no factorization of an earlier step (possibly of a different problem structure) is used.
+    // Anchor WRMS weights and physical residual scale at step-start (X, V, T) so an unconverged
+    // iterate cannot inflate tolerances or mask large unbalanced residuals under default reltol.
+    ChVectorDynamic<> L_ref = ChVectorDynamic<>::Zero(nc);
+    if (nc > 0)
+        integrable->StateGatherReactions(L_ref);
+    CalcErrorWeights(L_ref, reltol, abstolL, ewtL);
+    CalcErrorWeights(V, reltol, abstolS, ewtS);
+
     R.setZero();
-    integrable->LoadResidual_Mv(R, V, 1.0);  // R = M*v_old
-    call_setup = true;
-    PredictVelocity(integrable, X, V, T + dt, R, dt, dt, 1.0, -dt, -dt * dt, Vnew);
+    integrable->LoadResidual_Mv(R, V, 1.0);
+    const double mv_nrm = R.lpNorm<Eigen::Infinity>();
+    R.setZero();
+    integrable->LoadResidual_F(R, dt);
+    const double f0_nrm = R.lpNorm<Eigen::Infinity>();
+    const double R_scale = std::max({mv_nrm, f0_nrm, 1.0});
+    const double x_scale = std::max(1.0, X.lpNorm<Eigen::Infinity>());
+    const double R_tol_eff = std::max(abstolS, 1e-10 * R_scale);
+    const double C_tol_eff = std::max(abstolS, 1e-11 * x_scale);
 
-    Xnew = X + Vnew * dt;
+    bool prediction_was_current = false;
+    double R_prev = 0.0;
+    auto run_prediction = [&](bool force_setup) {
+        if (force_setup)
+            integrable->StateScatter(X, V, T, UpdateFlags::UPDATE_ALL_NO_VISUAL);
+        if (force_setup || jacobian_update_method == JacobianUpdate::EVERY_STEP || jacobian_update_method == JacobianUpdate::EVERY_ITERATION) {
+            call_setup = true;
+        }
+        const unsigned int num_setups_before = num_step_setups;
+        const unsigned int num_solves_before = num_step_solves;
+        R.setZero();
+        integrable->LoadResidual_Mv(R, V, 1.0);  // R = M*v_old
+        PredictVelocity(integrable, X, V, T + dt, R, dt, dt, 1.0, -dt, -dt * dt, Vnew);
+        R_prev = R.lpNorm<Eigen::Infinity>();
+        jacobian_is_current = (num_step_setups > num_setups_before) && !call_setup;
+        prediction_was_current = jacobian_is_current;
+        Xnew = X + Vnew * dt;
+        return (num_step_solves > num_solves_before);
+    };
 
-    // Use Newton iteration to solve for v_new
-    //
-    // [ M - dt*dF/dv - dt^2*dF/dx    Cq' ] [ Ds     ] = [ M*(v_old - v_new) + dt*f + dt*Cq'*l ]
-    // [ Cq                           0   ] [ -dt*Dl ] = [ -C/dt  ]
-    //
-    bool converged = false;
-    unsigned int iteration;
-    for (iteration = 0; iteration < max_iters; iteration++) {
+    if (!run_prediction(false) && !prediction_was_current && jacobian_update_method != JacobianUpdate::NEVER) {
+        run_prediction(true);
+    }
+    if (!Vnew.allFinite() && !prediction_was_current && jacobian_update_method != JacobianUpdate::NEVER) {
+        run_prediction(true);
+    }
+
+    auto evaluate_residual = [&]() {
         integrable->StateScatter(Xnew, Vnew, T + dt, UpdateFlags::UPDATE_ALL_NO_VISUAL);  // state -> system
         R.setZero();
         Qc.setZero();
@@ -573,49 +662,243 @@ void ChTimestepperEulerImplicit::OnAdvance(double dt) {
         integrable->LoadResidual_CqL(R, L, dt);           // R += dt*Cq'*l
         integrable->LoadConstraint_C(Qc, 1.0 / dt, 1.0, Qc_do_clamp,
                                      Qc_clamping);  // Qc= C/dt  (sign flipped later in StateSolveCorrection), for vel constraints Qc= C
-
-        // Convergence test on the dynamics residual and the position-level constraint violation C = dt*Qc
         R_nrm = R.lpNorm<Eigen::Infinity>();
         C_nrm = dt * Qc.lpNorm<Eigen::Infinity>();
+    };
 
-        if (verbose)
-            cout << " Euler iteration=" << iteration << "  |R|=" << R_nrm << "  |C|=" << C_nrm << endl;
+    // Use Newton iteration to solve for v_new
+    //
+    // [ M - dt*dF/dv - dt^2*dF/dx    Cq' ] [ Ds     ] = [ M*(v_old - v_new) + dt*f + dt*Cq'*l ]
+    // [ Cq                           0   ] [ -dt*Dl ] = [ -C/dt  ]
+    //
+    // Track the best finite iterate so failed or diverging iterations never commit NaN/Inf states.
+    if (!Xnew.allFinite() || !Vnew.allFinite()) {
+        Xnew = X;
+        Vnew = V;
+    }
+    ChState X_best = Xnew;
+    ChStateDelta V_best = Vnew;
+    ChVectorDynamic<> L_best = ChVectorDynamic<>::Zero(nc);
 
-        if (R_nrm < abstolS && C_nrm < abstolS) {
-            converged = true;
-            break;
+    bool converged = false;
+    const bool already_full_newton = (jacobian_update_method == JacobianUpdate::EVERY_ITERATION);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const bool force_full_newton = already_full_newton || (attempt > 0);
+        double Ds_nrm_prev = 0.0;
+        double R_nrm_prev_iter = 0.0;
+        double C_nrm_prev_iter = 0.0;
+        double best_res = std::numeric_limits<double>::infinity();
+        bool residual_fresh = false;
+
+        for (unsigned int iteration = 0; iteration < max_iters; iteration++) {
+            if (!residual_fresh)
+                evaluate_residual();
+            residual_fresh = false;
+
+            if (!std::isfinite(R_nrm) || !std::isfinite(C_nrm)) {
+                Xnew = X_best;
+                Vnew = V_best;
+                L = L_best;
+                break;
+            }
+
+            const double total_res = R_nrm + C_nrm;
+            if (total_res < best_res) {
+                best_res = total_res;
+                X_best = Xnew;
+                V_best = Vnew;
+                L_best = L;
+            }
+
+            if (verbose)
+                cout << " Euler iteration=" << iteration << "  |R|=" << R_nrm << "  |C|=" << C_nrm << endl;
+
+            if (R_nrm < abstolS && C_nrm < abstolS) {
+                converged = true;
+                break;
+            }
+
+            // Abort modified Newton immediately on rapid divergence so attempt == 1 restarts cleanly
+            // from (X, V, T) with full Newton before iterates grow toward floating-point overflow.
+            if (!force_full_newton && iteration > 0 && (R_nrm > 100.0 * std::max({R_nrm_prev_iter, R_scale, 1.0}) || C_nrm > 100.0 * std::max({C_nrm_prev_iter, x_scale, 1.0}))) {
+                Xnew = X_best;
+                Vnew = V_best;
+                L = L_best;
+                break;
+            }
+
+            // Refresh modified Newton whenever a step increases residuals.
+            if (iteration > 0 && jacobian_update_method != JacobianUpdate::NEVER && !force_full_newton &&
+                (R_nrm > std::max(R_nrm_prev_iter, abstolS) || C_nrm > std::max(C_nrm_prev_iter, abstolS))) {
+                call_setup = true;
+            }
+
+            if (force_full_newton) {
+                call_setup = true;
+            } else if (jacobian_update_method == JacobianUpdate::EVERY_STEP && iteration == 0 && !jacobian_is_current) {
+                call_setup = true;
+            }
+
+            // With modified Newton, check on the first iteration whether the prediction increased the dynamics
+            // residual (accounting for the predicted constraint impulses discarded at start).
+            if (iteration == 0 && !call_setup && jacobian_update_method != JacobianUpdate::NEVER) {
+                double R_chk_nrm = R_nrm;
+                if (Dl_pred.size() > 0) {
+                    ChVectorDynamic<> R_chk = R;
+                    integrable->LoadResidual_CqL(R_chk, Dl_pred, 1.0);
+                    R_chk_nrm = R_chk.lpNorm<Eigen::Infinity>();
+                }
+                if (!std::isfinite(R_chk_nrm) || R_chk_nrm > std::max(R_prev, abstolS)) {
+                    if (!prediction_was_current) {
+                        // Discard the stale-Jacobian prediction and recompute from the step-start state.
+                        run_prediction(true);
+                        if (!Vnew.allFinite() || !Xnew.allFinite()) {
+                            Xnew = X_best;
+                            Vnew = V_best;
+                            L = L_best;
+                            break;
+                        }
+                        evaluate_residual();
+                        if (!std::isfinite(R_nrm) || !std::isfinite(C_nrm)) {
+                            Xnew = X_best;
+                            Vnew = V_best;
+                            L = L_best;
+                            break;
+                        }
+                        if (R_nrm + C_nrm < best_res) {
+                            best_res = R_nrm + C_nrm;
+                            X_best = Xnew;
+                            V_best = Vnew;
+                            L_best = L;
+                        }
+                        if (R_nrm < abstolS && C_nrm < abstolS) {
+                            converged = true;
+                            break;
+                        }
+                    } else {
+                        call_setup = true;
+                    }
+                }
+            }
+
+            if (verbose && jacobian_update_method != JacobianUpdate::EVERY_ITERATION && call_setup)
+                cout << " Euler call Setup." << endl;
+
+            const double R_nrm_pre = R_nrm;
+            const double C_nrm_pre = C_nrm;
+
+            bool solved = integrable->StateSolveCorrection(  //
+                Ds, Dl, R, Qc,                               //
+                1.0,                                         // factor for M
+                -dt,                                         // factor for dF/dv
+                -dt * dt,                                    // factor for dF/dx
+                Xnew, Vnew, T + dt,                          // not used here (scatter = false)
+                false,                                       // do not scatter update to Xnew Vnew T+dt before computing correction
+                UpdateFlags::UPDATE_ALL_NO_VISUAL,           // no need for full update, since no scatter
+                call_setup,                                  // set up the matrix if requested
+                call_analyze                                 // if true, call the solver's Setup analyze phase
+            );
+
+            num_step_iters++;
+            if (call_setup)
+                num_step_setups++;
+            if (!solved || !Ds.allFinite() || !Dl.allFinite()) {
+                Xnew = X_best;
+                Vnew = V_best;
+                L = L_best;
+                break;
+            }
+
+            if (call_setup) {
+                jacobian_is_current = true;
+                call_analyze = false;
+            }
+            call_setup = false;
+            num_step_solves++;
+
+            // Note it is not -(1.0/dt) because we assume StateSolveCorrection already flips sign of Dl.
+            const ChVectorDynamic<> Dl_step = Dl * (1.0 / dt);
+            const ChVectorDynamic<> L_try = L + Dl_step;
+            const ChStateDelta Vnew_try = Vnew + Ds;
+            const ChState Xnew_try = X + Vnew_try * dt;
+            if (!L_try.allFinite() || !Vnew_try.allFinite() || !Xnew_try.allFinite()) {
+                Xnew = X_best;
+                Vnew = V_best;
+                L = L_best;
+                break;
+            }
+
+            Dl = Dl_step;
+            L = L_try;
+            Vnew = Vnew_try;
+            Xnew = Xnew_try;
+
+            Ds_nrm = Ds.wrmsNorm(ewtS);
+            Dl_nrm = Dl.wrmsNorm(ewtL);
+
+            if (verbose)
+                cout << " Euler update:  |Ds|_WRMS=" << Ds_nrm << "  |Dl|_WRMS=" << Dl_nrm << endl;
+
+            // Verify post-update residuals at (Xnew, Vnew, L) before accepting a WRMS hit, guarding against
+            // default reltol = 1e-4 accepting large unbalanced residuals when tighter abstolS is requested.
+            if (Ds_nrm < 1.0 && Dl_nrm < 1.0) {
+                evaluate_residual();
+                residual_fresh = true;
+                if (!std::isfinite(R_nrm) || !std::isfinite(C_nrm)) {
+                    Xnew = X_best;
+                    Vnew = V_best;
+                    L = L_best;
+                    break;
+                }
+                if (R_nrm + C_nrm < best_res) {
+                    best_res = R_nrm + C_nrm;
+                    X_best = Xnew;
+                    V_best = Vnew;
+                    L_best = L;
+                }
+                if ((R_nrm < abstolS && C_nrm < abstolS) || (R_nrm <= R_tol_eff && C_nrm <= C_tol_eff)) {
+                    converged = true;
+                    break;
+                }
+            }
+
+            R_nrm_prev_iter = R_nrm_pre;
+            C_nrm_prev_iter = C_nrm_pre;
+
+            // Re-evaluate an out-of-date Jacobian if the updates do not decrease fast enough to converge within the
+            // remaining iterations.
+            const double Ds_nrm_iter = Ds.norm();
+            const double rate = (Ds_nrm_prev > 0.0) ? (Ds_nrm_iter / Ds_nrm_prev) : 1.0;
+            const unsigned int lookahead = std::min(max_iters - 1 - iteration, 4u);
+            if (!force_full_newton && jacobian_update_method != JacobianUpdate::NEVER && iteration > 0 && !NewtonRateSufficient(Ds_nrm, rate, lookahead, 1.0)) {
+                call_setup = true;
+            }
+            Ds_nrm_prev = Ds_nrm_iter;
         }
 
-        bool solved = integrable->StateSolveCorrection(  //
-            Ds, Dl, R, Qc,                               //
-            1.0,                                         // factor for M
-            -dt,                                         // factor for dF/dv
-            -dt * dt,                                    // factor for dF/dx
-            Xnew, Vnew, T + dt,                          // not used here (scatter = false)
-            false,                                       // do not scatter update to Xnew Vnew T+dt before computing correction
-            UpdateFlags::UPDATE_ALL_NO_VISUAL,           // no need for full update, since no scatter
-            true,                                        // always call the solver's Setup
-            call_analyze                                 // if true, call the solver's Setup analyze phase
-        );
-
-        num_step_iters++;
-        num_step_setups++;
-        if (!solved)
+        if (converged || force_full_newton || jacobian_update_method == JacobianUpdate::NEVER)
             break;
 
-        call_analyze = false;
-        num_step_solves++;
-
-        Dl *= (1.0 / dt);  // Note it is not -(1.0/dt) because we assume StateSolveCorrection already flips sign of Dl
-        L += Dl;
-
-        Vnew += Ds;
-
-        Xnew = X + Vnew * dt;
+        if (verbose)
+            cout << " Euler re-attempt step with full Newton." << endl;
+        L.setZero();
+        X_best = X;
+        V_best = V;
+        L_best.setZero();
+        run_prediction(true);
+        if (!Vnew.allFinite() || !Xnew.allFinite()) {
+            Vnew = V;
+            Xnew = X;
+            break;
+        }
+        X_best = Xnew;
+        V_best = Vnew;
     }
 
+    call_setup = false;
+
     if (!converged)
-        ProcessTerminatedSolve(GetResidualTestReport());
+        ProcessTerminatedSolve(GetConvergenceReport());
 
     a_vel = (Vnew - V) * (1 / dt);
     integrable->StateScatterAcceleration(ChStateDelta(a_vel, integrable));  // -> system auxiliary data (i.e acceleration as measure, fits DVI/MDI)
@@ -661,7 +944,6 @@ void ChTimestepperEulerImplicitLinearized::OnAdvance(double dt) {
     integrable->StateSetup(X, V, A);
 
     // setup auxiliary vectors
-    Dl.setZero(integrable->GetNumConstraints());
     R.setZero(integrable->GetNumCoordsVelLevel());
     Qc.setZero(integrable->GetNumConstraints());
     L.setZero(integrable->GetNumConstraints());
@@ -695,6 +977,7 @@ void ChTimestepperEulerImplicitLinearized::OnAdvance(double dt) {
                                  Qc_clamping);  // Qc = C/dt  (sign will be flipped later in StateSolveCorrection) (for vel constr. Qc = C)
     integrable->LoadConstraint_Ct(Qc, 1.0, dt); // Qc += Ct  (sign will be flipped later in StateSolveCorrection) (for vel constr. Qc += Ct*h)
 
+    const bool do_setup = (jacobian_update_method != JacobianUpdate::NEVER) || call_setup;
     bool solved = integrable->StateSolveCorrection(  //
         V, L, R, Qc,                                 //
         1.0,                                         // factor for  M
@@ -703,14 +986,18 @@ void ChTimestepperEulerImplicitLinearized::OnAdvance(double dt) {
         X, V, T + dt,                                // not needed
         false,                                       // do not scatter update to Xnew Vnew T+dt before computing correction
         UpdateFlags::UPDATE_ALL_NO_VISUAL,           // no need for full update, since no scatter
-        true,                                        // always call the solver's Setup
+        do_setup,                                    // honor JacobianUpdate::NEVER after initial setup
         call_analyze                                 // if true, call the solver's Setup analyze phase
     );
 
     num_step_iters++;
-    num_step_setups++;
+    if (do_setup)
+        num_step_setups++;
     if (solved) {
-        call_analyze = false;
+        if (do_setup) {
+            call_setup = false;
+            call_analyze = false;
+        }
         num_step_solves++;
     } else {
         ProcessTerminatedSolve("linear solver setup failed");

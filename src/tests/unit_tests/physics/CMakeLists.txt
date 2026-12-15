@@ -49,6 +49,7 @@ SET(TESTS
     utest_CH_modal_mass
     utest_CH_apgd_restart_line_search
     utest_CH_admm_reuse_and_stepadjust
+    utest_CH_euler_implicit_jacobian
     utest_CH_hht_modified_newton_divergence
     utest_CH_hht_initial_acceleration_order
     utest_CH_schur_mass_factor
