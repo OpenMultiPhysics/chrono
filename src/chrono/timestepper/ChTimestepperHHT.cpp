@@ -12,7 +12,9 @@
 // Authors: Alessandro Tasora, Radu Serban
 // =============================================================================
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "chrono/timestepper/ChTimestepperHHT.h"
 
@@ -39,25 +41,52 @@ void ChTimestepperHHT::SetAlpha(double val) {
 }
 
 void ChTimestepperHHT::InitializeStep() {
+    const unsigned int np = integrable->GetNumCoordsPosLevel();
+    const unsigned int nv = integrable->GetNumCoordsVelLevel();
+    const unsigned int nc = integrable->GetNumConstraints();
+    const bool have_prior_step = (Xnew.size() == static_cast<Eigen::Index>(np) && Anew.size() == static_cast<Eigen::Index>(nv));
+    const double T_prev = T;
+
     // Setup state vectors
     integrable->StateSetup(X, V, A);
 
     // Setup auxiliary vectors
-    Ds.setZero(integrable->GetNumCoordsVelLevel(), integrable);
-    Dl.setZero(integrable->GetNumConstraints());
-    Xnew.setZero(integrable->GetNumCoordsPosLevel(), integrable);
-    Vnew.setZero(integrable->GetNumCoordsVelLevel(), integrable);
-    Anew.setZero(integrable->GetNumCoordsVelLevel(), integrable);
-    R.setZero(integrable->GetNumCoordsVelLevel());
-    Rold.setZero(integrable->GetNumCoordsVelLevel());
-    Qc.setZero(integrable->GetNumConstraints());
-    L.setZero(integrable->GetNumConstraints());
-    Lnew.setZero(integrable->GetNumConstraints());
+    Ds.setZero(nv, integrable);
+    Dl.setZero(nc);
+    Xnew.setZero(np, integrable);
+    Vnew.setZero(nv, integrable);
+    Anew.setZero(nv, integrable);
+    R.setZero(nv);
+    Rold.setZero(nv);
+    Qc.setZero(nc);
+    L.setZero(nc);
+    Lnew.setZero(nc);
 
     // State at current time T
     integrable->StateGather(X, V, T);        // state <- system
     integrable->StateGatherAcceleration(A);  // <- system
     integrable->StateGatherReactions(L);     // <- system
+
+    // HHT uses the step-start acceleration A and reactions L in the Newmark kinematic relations and the
+    // -alpha/(1+alpha) residual term. When no prior acceleration history is present (first step, DOF-count change, or
+    // external time reset, excluding checkpoint/archive restarts which restore a_vel along with A and L), solve for
+    // consistent initial accelerations and reactions from M*a = F(x,v,T) + Cq'*l, Cq*a + b = 0.
+    const bool have_acc_history = (a_vel.size() == static_cast<Eigen::Index>(nv)) && (!have_prior_step || T == T_prev);
+    if (nv > 0 && !have_acc_history) {
+        a_vel.resize(0);
+        ChStateDelta A_init(nv, integrable);
+        A_init.setZero(nv, integrable);
+        ChVectorDynamic<> L_init(nc);
+        L_init.setZero(nc);
+        if (integrable->StateSolveA(A_init, L_init, X, V, T, 0.0, true, UpdateFlags::UPDATE_ALL_NO_VISUAL) && A_init.allFinite() && L_init.allFinite()) {
+            A = A_init;
+            L = L_init;
+            integrable->StateScatterAcceleration(A);
+            integrable->StateScatterReactions(L);
+            call_setup = true;
+            call_analyze = false;
+        }
+    }
 }
 
 void ChTimestepperHHT::ResetStep() {
@@ -65,6 +94,13 @@ void ChTimestepperHHT::ResetStep() {
     integrable->StateScatter(X, V, T, UpdateFlags::UPDATE_ALL_NO_VISUAL);
     Rold.setZero();
     Anew.setZero(integrable->GetNumCoordsVelLevel(), integrable);
+    Lnew.setZero(integrable->GetNumConstraints());
+    Xnew = X;
+    Vnew = V;
+    Ds.setZero(integrable->GetNumCoordsVelLevel(), integrable);
+    Dl.setZero(integrable->GetNumConstraints());
+    R_pred_nrm = -1.0;
+    jacobian_is_current = false;
 }
 
 void ChTimestepperHHT::AcceptStep() {
@@ -105,10 +141,39 @@ void ChTimestepperHHT::PrepareStep() {
     ChStateDelta dx0 = V * h + A * (h * h * (0.5 - beta)) - v0 * (h * beta / gamma);
     ChVectorDynamic<> R_pred = Rold * (h * gamma);
     integrable->LoadResidual_Mv(R_pred, v0, 1 / (1 + alpha));  // R = 1/(1+alpha)*M*v0 + h*gamma*Rold
+    const bool pred_had_setup = call_setup;
+    const unsigned int num_solves_before = num_step_solves;
     PredictVelocity(integrable, X + dx0, V, T + h, R_pred, h * gamma, h * beta / gamma, 1 / (1 + alpha), -h * gamma, -h * h * beta, Vnew);
-    R_pred_nrm = R_pred.norm() / (h * gamma);
-    Anew = (Vnew - v0) * (1.0 / (h * gamma));
-    Xnew = X + V * h + A * (h * h * (0.5 - beta)) + Anew * (h * h * beta);
+    bool pred_solved = (num_step_solves > num_solves_before);
+
+    if ((!pred_solved || !Vnew.allFinite()) && !pred_had_setup && jacobian_update_method != JacobianUpdate::NEVER) {
+        // Discard a failed or non-finite stale-Jacobian prediction and recompute from step-start state.
+        integrable->StateScatter(X, V, T, UpdateFlags::UPDATE_ALL_NO_VISUAL);
+        call_setup = true;
+        R_pred = Rold * (h * gamma);
+        integrable->LoadResidual_Mv(R_pred, v0, 1 / (1 + alpha));
+        const unsigned int solves_before_retry = num_step_solves;
+        PredictVelocity(integrable, X + dx0, V, T + h, R_pred, h * gamma, h * beta / gamma, 1 / (1 + alpha), -h * gamma, -h * h * beta, Vnew);
+        pred_solved = (num_step_solves > solves_before_retry);
+    }
+
+    if (pred_solved && Vnew.allFinite()) {
+        R_pred_nrm = R_pred.norm() / (h * gamma);
+        Anew = (Vnew - v0) * (1.0 / (h * gamma));
+        Xnew = X + V * h + A * (h * h * (0.5 - beta)) + Anew * (h * h * beta);
+    }
+    if (!pred_solved || !Vnew.allFinite() || !Anew.allFinite() || !Xnew.allFinite() || !std::isfinite(R_pred_nrm)) {
+        Anew.setZero(integrable->GetNumCoordsVelLevel(), integrable);
+        Vnew = v0;
+        Xnew = X + V * h + A * (h * h * (0.5 - beta));
+        if (!Vnew.allFinite() || !Xnew.allFinite()) {
+            Vnew = V;
+            Xnew = X;
+        }
+        R_pred_nrm = -1.0;
+        if (jacobian_update_method != JacobianUpdate::NEVER)
+            call_setup = true;
+    }
 
     // Start the Newton iteration from zero multipliers, as the implicit Euler and Newmark integrators do, so that the
     // reactions of the new step are computed in full. Starting from the reactions of the last step gives the same
@@ -134,58 +199,114 @@ void ChTimestepperHHT::PrepareStep() {
 //                [  1/(beta*h^2)*C                                                                    ]
 //
 void ChTimestepperHHT::Increment() {
-    // Scatter the current estimate of state at time T+h
-    integrable->StateScatter(Xnew, Vnew, T + h, UpdateFlags::UPDATE_ALL_NO_VISUAL);
+    auto evaluate_residual = [&]() {
+        // Scatter the current estimate of state at time T+h
+        integrable->StateScatter(Xnew, Vnew, T + h, UpdateFlags::UPDATE_ALL_NO_VISUAL);
 
-    // Initialize the two segments of the RHS
-    R = Rold;      // terms related to state at time T
-    Qc.setZero();  // zero
+        // Initialize the two segments of the RHS
+        R = Rold;      // terms related to state at time T
+        Qc.setZero();  // zero
 
-    // Set up linear system
-    integrable->LoadResidual_F(R, 1.0);                      //  f_new
-    integrable->LoadResidual_CqL(R, Lnew, 1.0);              //  Cq'*l_new
-    integrable->LoadResidual_Mv(R, Anew, -1 / (1 + alpha));  // -1/(1+alpha)*M*a_new
-    integrable->LoadConstraint_C(
-        Qc, 
-        1 / (beta * h * h),         //  Qc= 1/(beta*h^2)*C  for most constraints 
-        1 / (gamma * h),            //  Qc= 1/(gamma*h)*C   for constraints at velocity level
-        Qc_do_clamp, Qc_clamping);  //  (Qc sign will be flipped later in StateSolveCorrection)
+        // Evaluate residuals
+        integrable->LoadResidual_F(R, 1.0);                      //  f_new
+        integrable->LoadResidual_CqL(R, Lnew, 1.0);              //  Cq'*l_new
+        integrable->LoadResidual_Mv(R, Anew, -1 / (1 + alpha));  // -1/(1+alpha)*M*a_new
+        integrable->LoadConstraint_C(Qc,
+                                     1 / (beta * h * h),         //  Qc= 1/(beta*h^2)*C  for most constraints
+                                     1 / (gamma * h),            //  Qc= 1/(gamma*h)*C   for constraints at velocity level
+                                     Qc_do_clamp, Qc_clamping);  //  (Qc sign will be flipped later in StateSolveCorrection)
+    };
+
+    evaluate_residual();
 
     // With modified Newton, refresh an out-of-date Jacobian already on the first iteration if the prediction
     // increased the dynamics residual (accounting for the predicted constraint reactions discarded at start).
     if (R_pred_nrm >= 0) {
-        if (!call_setup && jacobian_update_method != JacobianUpdate::NEVER && !(R.norm() < abstolS && Qc_scale * Qc.norm() < abstolS)) {
+        const double R_cur_nrm = R.norm();
+        const double C_cur_nrm = Qc_scale * Qc.norm();
+        if (!call_setup && jacobian_update_method != JacobianUpdate::NEVER && !(R_cur_nrm < abstolS && C_cur_nrm < abstolS)) {
             double R_chk_nrm;
             if (Dl_pred.size() > 0) {
                 ChVectorDynamic<> R_chk = R;
                 integrable->LoadResidual_CqL(R_chk, Dl_pred, 1.0 / (h * gamma));
                 R_chk_nrm = R_chk.norm();
             } else {
-                R_chk_nrm = R.norm();
+                R_chk_nrm = R_cur_nrm;
             }
-            if (R_chk_nrm > std::max(R_pred_nrm, abstolS))
-                call_setup = true;
+            if (!std::isfinite(R_chk_nrm) || !std::isfinite(C_cur_nrm) || R_chk_nrm > std::max(R_pred_nrm, abstolS)) {
+                if (!jacobian_is_current) {
+                    // Discard the stale-Jacobian prediction and recompute from the step-start state.
+                    const unsigned int num_setups_before = num_step_setups;
+                    ResetStep();
+                    call_setup = true;
+                    PrepareStep();
+                    jacobian_is_current = (num_step_setups > num_setups_before) && !call_setup;
+
+                    evaluate_residual();
+
+                    if (R_pred_nrm >= 0 && !call_setup && !(R.norm() < abstolS && Qc_scale * Qc.norm() < abstolS)) {
+                        const double C_fresh_nrm = Qc_scale * Qc.norm();
+                        double R_fresh_nrm;
+                        if (Dl_pred.size() > 0) {
+                            ChVectorDynamic<> R_chk = R;
+                            integrable->LoadResidual_CqL(R_chk, Dl_pred, 1.0 / (h * gamma));
+                            R_fresh_nrm = R_chk.norm();
+                        } else {
+                            R_fresh_nrm = R.norm();
+                        }
+                        if (!std::isfinite(R_fresh_nrm) || !std::isfinite(C_fresh_nrm) || R_fresh_nrm > std::max(R_pred_nrm, abstolS))
+                            call_setup = true;
+                    }
+                } else {
+                    call_setup = true;
+                }
+            }
         }
         R_pred_nrm = -1.0;
     }
 
     // Solve linear system
-    integrable->StateSolveCorrection(Ds, Dl, R, Qc,
-                                     1 / (1 + alpha),    // factor for  M
-                                     -h * gamma,         // factor for  dF/dv
-                                     -h * h * beta,      // factor for  dF/dx
-                                     Xnew, Vnew, T + h,  // not used here (force_scatter = false)
-                                     false,              // do not scatter states
-                                     UpdateFlags::UPDATE_ALL_NO_VISUAL,  // no need for full update, since no scatter
-                                     call_setup,         // if true, call the solver's Setup function
-                                     call_analyze        // if true, call the solver's Setup analyze phase
+    bool solved = integrable->StateSolveCorrection(Ds, Dl, R, Qc,
+                                                   1 / (1 + alpha),                    // factor for  M
+                                                   -h * gamma,                         // factor for  dF/dv
+                                                   -h * h * beta,                      // factor for  dF/dx
+                                                   Xnew, Vnew, T + h,                  // not used here (force_scatter = false)
+                                                   false,                              // do not scatter states
+                                                   UpdateFlags::UPDATE_ALL_NO_VISUAL,  // no need for full update, since no scatter
+                                                   call_setup,                         // if true, call the solver's Setup function
+                                                   call_analyze                        // if true, call the solver's Setup analyze phase
     );
 
+    auto signal_failure = [&]() {
+        R_nrm = R.norm();
+        C_nrm = Qc_scale * Qc.norm();
+        if (Ds.size() > 0)
+            Ds.setConstant(std::numeric_limits<double>::quiet_NaN());
+        else if (Dl.size() > 0)
+            Dl.setConstant(std::numeric_limits<double>::quiet_NaN());
+        Ds_nrm = std::numeric_limits<double>::quiet_NaN();
+        Dl_nrm = (Dl.size() > 0) ? std::numeric_limits<double>::quiet_NaN() : 0.0;
+    };
+
+    if (!solved || !R.allFinite() || !Qc.allFinite() || !Ds.allFinite() || !Dl.allFinite()) {
+        signal_failure();
+        return;
+    }
+
     // Update estimate of state at T+h
-    Lnew += Dl;  // not -= Dl because we assume StateSolveCorrection flips sign of Dl
-    Anew += Ds;
-    Xnew = X + V * h + A * (h * h * (0.5 - beta)) + Anew * (h * h * beta);
-    Vnew = V + A * (h * (1.0 - gamma)) + Anew * (h * gamma);
+    ChVectorDynamic<> Lnew_try = Lnew + Dl;  // not -= Dl because we assume StateSolveCorrection flips sign of Dl
+    ChStateDelta Anew_try = Anew + Ds;
+    ChState Xnew_try = X + V * h + A * (h * h * (0.5 - beta)) + Anew_try * (h * h * beta);
+    ChStateDelta Vnew_try = V + A * (h * (1.0 - gamma)) + Anew_try * (h * gamma);
+    if (!Lnew_try.allFinite() || !Anew_try.allFinite() || !Xnew_try.allFinite() || !Vnew_try.allFinite()) {
+        signal_failure();
+        return;
+    }
+
+    Lnew = Lnew_try;
+    Anew = Anew_try;
+    Xnew = Xnew_try;
+    Vnew = Vnew_try;
 }
 
 void ChTimestepperHHT::ArchiveOut(ChArchiveOut& archive) {
