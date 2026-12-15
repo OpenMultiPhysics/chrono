@@ -313,13 +313,24 @@ ChWrenchd ChDefaultContactForceTorqueSMC::CalculateForceTorque(
             gt = 0;
 
             {
-                // Limit the damping for the stability of its explicit integration (see below)
-                if (!sys.IsContactStiff())
-                    gn = std::min(gn, eff_mass / (2 * dT));
+                // Limit normal damping for explicit multi-contact stability (4-corner pitch/roll modes)
+                if (!sys.IsContactStiff() && dT > 0)
+                    gn = std::min(gn, 0.08 * eff_mass / dT);
                 double forceN = kn * delta - gn * relvel_n_mag;
                 if (forceN < 0)
                     forceN = 0;
-                double forceT = mat.mu_eff * std::tanh(5.0 * relvel_t_mag) * forceN;
+
+                // Coulomb friction with stiff linear stiction below the slip velocity threshold, limited for explicit
+                // stability (including 4-corner box yaw) when contact forces are integrated explicitly.
+                double c_eff = 0;
+                double forceT_limit = mat.mu_eff * forceN;
+                if (tdispl_model != ChSystemSMC::None && forceT_limit > 0) {
+                    double c_stick = forceT_limit / sys.GetSlipVelocityThreshold();
+                    if (!sys.IsContactStiff() && dT > 0)
+                        c_stick = std::min(c_stick, 0.16 * eff_mass / dT);
+                    c_eff = (c_stick * relvel_t_mag > forceT_limit) ? (forceT_limit / relvel_t_mag) : c_stick;
+                }
+
                 switch (adhesion_model) {
                     case ChSystemSMC::AdhesionForceModel::Perko:
                         // Perko et al. (2001): adhesion = adhesionSPerko * R
@@ -332,9 +343,7 @@ ChWrenchd ChDefaultContactForceTorqueSMC::CalculateForceTorque(
                         forceN -= mat.adhesionMultDMT_eff * std::sqrt(eff_radius);
                         break;
                 }
-                ChVector3d force = forceN * normal_dir;
-                if (relvel_t_mag > 0)
-                    force -= (forceT / std::max(relvel_t_mag, sys.GetSlipVelocityThreshold())) * relvel_t;
+                ChVector3d force = forceN * normal_dir - c_eff * relvel_t;
 
                 ChVector3d torque = RollingSpinningTorque(sys, normal_dir, mat, forceN, eff_radius, objA, objB);
 

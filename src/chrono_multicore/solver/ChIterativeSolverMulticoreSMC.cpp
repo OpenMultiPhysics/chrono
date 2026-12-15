@@ -341,7 +341,7 @@ void function_CalcContactForces(int index,                                      
 
             break;
 
-        case ChSystemSMC::ContactForceModel::PlainCoulomb:
+        case ChSystemSMC::ContactForceModel::PlainCoulomb: {
             if (use_mat_props) {
                 real sqrt_Rd = std::sqrt(delta_n);
                 real Sn = 2 * E_eff * sqrt_Rd;
@@ -363,12 +363,19 @@ void function_CalcContactForces(int index,                                      
 
             {
                 real forceN_mag = kn * delta_n - gn * relvel_n_mag;
-                real forceT_mag = mu_eff * std::tanh(5.0 * relvel_t_mag) * forceN_mag;
+                real forceN_pos = (forceN_mag > 0) ? forceN_mag : real(0);
+                real forceT_limit = mu_eff * forceN_pos;
 
-                // Accumulate normal and tangential forces
+                // Accumulate normal and tangential forces with stiff explicit-stability-bounded stiction
                 real3 force = forceN_mag * normal[index];
-                if (relvel_t_mag >= min_slip_vel)
-                    force -= (forceT_mag / relvel_t_mag) * relvel_t;
+                if (displ_mode != ChSystemSMC::TangentialDisplacementModel::None && forceT_limit > 0) {
+                    real v_slip = std::max<real>(min_slip_vel, eps);
+                    real c_stick = forceT_limit / v_slip;
+                    if (dT > 0)
+                        c_stick = std::min(c_stick, real(0.16) * m_eff / dT);
+                    real c_eff = (c_stick * relvel_t_mag > forceT_limit) ? (forceT_limit / relvel_t_mag) : c_stick;
+                    force -= c_eff * relvel_t;
+                }
 
                 // Convert force into the local body frames and calculate induced torques
                 real3 torque1_loc = Cross(pt1_loc, RotateT(force, rot[b1]));
@@ -442,6 +449,7 @@ void function_CalcContactForces(int index,                                      
             }
 
             return;
+        }
     }
 
     // Calculate the normal and tangential contact forces.
@@ -470,7 +478,7 @@ void function_CalcContactForces(int index,                                      
         if (delta_t_mag > eps) {
             real ratio = forceT_slide / forceT_mag;
             forceT *= ratio;
-            if (displ_mode == ChSystemSMC::TangentialDisplacementModel::MultiStep && contact_id >= 0) {
+            if (displ_mode == ChSystemSMC::TangentialDisplacementModel::MultiStep && contact_id >= 0 && kt > eps) {
                 delta_t = (forceT - forceT_damp) / kt;
                 if (shear_body1 == b1) {
                     shear_disp[max_shear * shear_body1 + contact_id] = delta_t;

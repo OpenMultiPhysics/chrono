@@ -1,6 +1,7 @@
 set(TESTS
     utest_SMC_cohesion
     utest_SMC_cor_normal
+    utest_SMC_plain_coulomb
     utest_SMC_rolling_gravity
     utest_SMC_rolling_resistance
     utest_SMC_sliding_gravity
