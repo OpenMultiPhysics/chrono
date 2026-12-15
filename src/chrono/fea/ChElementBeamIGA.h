@@ -367,6 +367,8 @@ class ChApi ChElementBeamIGA : public ChElementBeam, public ChLoadableU, public 
 
     std::vector<double> Jacobian_s;
     std::vector<double> Jacobian_b;
+    std::vector<double> w_b;
+    std::vector<ChMatrixDynamic<>> N_b;  ///< cached B-spline basis (row 0) and derivative dN/du (row 1) at bending Gauss points
 
     std::vector<ChVector3d> strain_e_0;
     std::vector<ChVector3d> strain_k_0;

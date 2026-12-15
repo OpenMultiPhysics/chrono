@@ -48,6 +48,7 @@ set(TESTS
     utest_FEA_link_node_frame_generic_violation
     utest_FEA_tetra10_patch
     utest_FEA_shell_reissner4_tangent
+    utest_FEA_beam_iga_mass
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)

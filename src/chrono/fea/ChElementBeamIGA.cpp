@@ -23,7 +23,7 @@ namespace fea {
 // for testing and debugging
 ChElementBeamIGA::QuadratureType ChElementBeamIGA::quadrature_type = ChElementBeamIGA::QuadratureType::FULL_EXACT;
 double ChElementBeamIGA::Delta = 1e-7;
-bool ChElementBeamIGA::lumped_mass = true;
+bool ChElementBeamIGA::lumped_mass = false;
 bool ChElementBeamIGA::add_gyroscopic_terms = true;
 
 ChElementBeamIGA::ChElementBeamIGA() {
@@ -32,6 +32,8 @@ ChElementBeamIGA::ChElementBeamIGA() {
     knots.resize(8);
     int_order_s = 1;
     int_order_b = 1;
+    N_b.clear();
+    w_b.clear();
 }
 
 void ChElementBeamIGA::SetNodesCubic(std::shared_ptr<ChNodeFEAxyzrot> nodeA,
@@ -69,6 +71,8 @@ void ChElementBeamIGA::SetNodesCubic(std::shared_ptr<ChNodeFEAxyzrot> nodeA,
 
     int_order_s = 1;
     int_order_b = 1;
+    N_b.clear();
+    w_b.clear();
 }
 
 void ChElementBeamIGA::SetNodesGenericOrder(std::vector<std::shared_ptr<ChNodeFEAxyzrot>> mynodes,
@@ -190,6 +194,8 @@ void ChElementBeamIGA::SetNodesGenericOrder(std::vector<std::shared_ptr<ChNodeFE
 
     // TRICK - FOR THE MOMENT ENSURE NO SELECTIVE CAUSE NOT YET IMPLEMENTED DIFFERENT GAUSS PTS FOR BEND/SHEAR
     int_order_s = int_order_b;
+    N_b.clear();
+    w_b.clear();
 
     /*
     std::cout << "Element order p=" << this->order << ",   u in (" << u1 << ", " << u2 << ")";
@@ -203,12 +209,79 @@ void ChElementBeamIGA::SetNodesGenericOrder(std::vector<std::shared_ptr<ChNodeFE
 void ChElementBeamIGA::SetIntegrationPoints(int npoints_s, int npoints_b) {
     int_order_s = npoints_s;
     int_order_b = npoints_b;
+    N_b.clear();
+    w_b.clear();
+}
+
+static void ComputeNodalBasisWeights(int order,
+                                     int int_order_b,
+                                     const ChVectorDynamic<>& knots,
+                                     const std::vector<std::shared_ptr<ChNodeFEAxyzrot>>& nodes,
+                                     const std::vector<ChMatrixDynamic<>>& N_b,
+                                     const std::vector<double>& w_b,
+                                     const std::vector<double>& Jacobian_b,
+                                     double fallback_length,
+                                     std::vector<double>& nodal_lengths) {
+    const int n_nodes = (int)nodes.size();
+    nodal_lengths.assign(n_nodes, 0.0);
+    if (n_nodes == 0)
+        return;
+
+    if (int_order_b <= 0 || knots.size() <= order + 1) {
+        const double uniform = fallback_length / (double)n_nodes;
+        nodal_lengths.assign(n_nodes, uniform);
+        return;
+    }
+
+    const double u1 = knots(order);
+    const double u2 = knots(knots.size() - order - 1);
+    const double c1 = (u2 - u1) / 2.0;
+    const double c2 = (u2 + u1) / 2.0;
+    const bool has_cached_basis = ((int)N_b.size() == int_order_b && (int)w_b.size() == int_order_b && (int)Jacobian_b.size() == int_order_b && N_b[0].cols() == n_nodes);
+
+    ChMatrixDynamic<> N_fallback;
+    for (int ig = 0; ig < int_order_b; ++ig) {
+        double w = 0.0;
+        double Jsu = 0.0;
+        if (has_cached_basis) {
+            w = w_b[ig];
+            Jsu = Jacobian_b[ig];
+        } else {
+            const double eta = ChQuadrature::GetStaticTables()->Lroots[int_order_b - 1][ig];
+            const double u = c1 * eta + c2;
+            w = ChQuadrature::GetStaticTables()->Weight[int_order_b - 1][ig];
+            N_fallback.resize(2, n_nodes);
+            ChBasisToolsBSpline::BasisEvaluateDeriv(order, order, u, knots, N_fallback);
+            ChVector3d dr0 = VNULL;
+            for (int i = 0; i < n_nodes; ++i) {
+                dr0 += nodes[i]->GetX0ref().GetPos() * N_fallback(1, i);
+            }
+            Jsu = dr0.Length();
+        }
+        const double weight_factor = w * Jsu * c1;
+        for (int i = 0; i < n_nodes; ++i) {
+            const double Ni = has_cached_basis ? N_b[ig](0, i) : N_fallback(0, i);
+            nodal_lengths[i] += weight_factor * Ni;
+        }
+    }
 }
 
 // This class computes and adds corresponding masses to ElementGeneric member m_TotalMass
 void ChElementBeamIGA::ComputeNodalMass() {
-    for (auto i = 0; i < nodes.size(); ++i)
-        nodes[i]->m_TotalMass += this->mass / nodes.size();
+    if (nodes.empty())
+        return;
+    std::vector<double> nodal_lengths;
+    ComputeNodalBasisWeights(order, int_order_b, knots, nodes, N_b, w_b, Jacobian_b, length, nodal_lengths);
+    double total_len = 0.0;
+    for (double wl : nodal_lengths)
+        total_len += wl;
+    if (total_len > 0.0) {
+        for (size_t i = 0; i < nodes.size(); ++i)
+            nodes[i]->m_TotalMass += this->mass * (nodal_lengths[i] / total_len);
+    } else {
+        for (size_t i = 0; i < nodes.size(); ++i)
+            nodes[i]->m_TotalMass += this->mass / nodes.size();
+    }
 }
 
 /// Sets H as the global stiffness matrix K, scaled  by Kfactor. Optionally, also
@@ -218,83 +291,172 @@ void ChElementBeamIGA::ComputeKRMmatricesGlobal(ChMatrixRef H, double Kfactor, d
     assert(((unsigned int)H.rows() == 6 * nodes.size()) && ((unsigned int)H.cols() == 6 * nodes.size()));
     assert(section);
 
-    // BRUTE FORCE METHOD: USE NUMERICAL DIFFERENTIATION!
+    const int n_nodes = (int)nodes.size();
+    const int mrows_w = this->GetLoadableNumCoordsVelLevel();
+    const int mrows_x = this->GetLoadableNumCoordsPosLevel();
+    const bool need_damping = (Rfactor != 0.0 && this->section->GetDamping() != nullptr);
+
+    ChState state_x;
+    ChStateDelta state_w;
+    if (Kfactor || need_damping) {
+        state_x.resize(mrows_x);
+        state_w.resize(mrows_w);
+        this->LoadableGetStateBlockPosLevel(0, state_x);
+        this->LoadableGetStateBlockVelLevel(0, state_w);
+    }
 
     //
     // The K stiffness matrix of this element span:
     //
 
-    ChState state_x(this->GetLoadableNumCoordsPosLevel(), nullptr);
-    ChStateDelta state_w(this->GetLoadableNumCoordsVelLevel(), nullptr);
-    this->LoadableGetStateBlockPosLevel(0, state_x);
-    this->LoadableGetStateBlockVelLevel(0, state_w);
-
-    int mrows_w = this->GetLoadableNumCoordsVelLevel();
-    int mrows_x = this->GetLoadableNumCoordsPosLevel();
-
-    // compute Q at current speed & position, x_0, v_0
-    ChVectorDynamic<> Q0(mrows_w);
-    this->ComputeInternalForces_impl(Q0, state_x, state_w, true);  // Q0 = Q(x, v)
-
-    ChVectorDynamic<> Q1(mrows_w);
-    ChVectorDynamic<> Q2(mrows_w);
-    ChVectorDynamic<> Jcolumn(mrows_w);
-
     if (Kfactor) {
+        // Compute Q0 at current position and velocity, x_0, v_0, and reuse it for forward differences
+        ChVectorDynamic<> Q0(mrows_w);
+        this->ComputeInternalForces_impl(Q0, state_x, state_w, true);  // Q0 = Q(x, v)
+
+        ChVectorDynamic<> Q1(mrows_w);
         ChMatrixDynamic<> K(mrows_w, mrows_w);
 
-        ChState state_x_inc(mrows_x, nullptr);
+        ChState state_x_inc = state_x;
         ChStateDelta state_delta(mrows_w, nullptr);
-
-        // Compute K=-dQ(x,v)/dx by central differentiation
         state_delta.setZero(mrows_w, nullptr);
 
+        // Compute K = -dQ(x,v)/dx by forward finite differences reusing Q0
         for (int i = 0; i < mrows_w; ++i) {
+            const int j = i / 6;
             state_delta(i) = Delta;
-            this->LoadableStateIncrement(0, state_x_inc, state_x, 0,
-                                         state_delta);  // exponential, usually state_x_inc(i) = state_x(i) + Delta;
+            nodes[j]->NodeIntStateIncrement(j * 7, state_x_inc, state_x, j * 6, state_delta);
 
             Q1.setZero(mrows_w);
             this->ComputeInternalForces_impl(Q1, state_x_inc, state_w, true);  // Q1 = Q(x+Dx, v)
 
-            state_delta(i) = -Delta;
-            this->LoadableStateIncrement(0, state_x_inc, state_x, 0, state_delta);
-
-            Q2.setZero(mrows_w);
-            this->ComputeInternalForces_impl(Q2, state_x_inc, state_w, true);  // Q2 = Q(x-Dx, v)
-
             state_delta(i) = 0;
+            state_x_inc.segment(j * 7, 7) = state_x.segment(j * 7, 7);
 
-            Jcolumn = (Q1 - Q2) * (-0.5 / Delta);  // - sign because K=-dQ/dx
-            K.col(i) = Jcolumn;
+            K.col(i) = (Q1 - Q0) * (-1.0 / Delta);  // - sign because K = -dQ/dx
         }
 
         // finally, store K into H:
         H.block(0, 0, mrows_w, mrows_w) = Kfactor * K;
-    } else
+    } else {
         H.setZero();
+    }
 
     //
-    // The R damping matrix of this element:
+    // The R damping matrix of this element (analytical structural damping tangent):
     //
 
-    if (Rfactor && this->section->GetDamping()) {
-        // Compute R=-dQ(x,v)/dv by backward differentiation
-        ChStateDelta state_w_inc(mrows_w, nullptr);
-        state_w_inc = state_w;
-        ChMatrixDynamic<> R(mrows_w, mrows_w);
+    if (need_damping) {
+        const double u1 = knots(order);
+        const double u2 = knots(knots.size() - order - 1);
+        const double c1 = (u2 - u1) / 2;
+        const double c2 = (u2 + u1) / 2;
+        const double Jue = c1;
+        auto damping = this->section->GetDamping();
 
-        for (int i = 0; i < mrows_w; ++i) {
-            Q1.setZero(mrows_w);
-
-            state_w_inc(i) += Delta;
-            this->ComputeInternalForces_impl(Q1, state_x, state_w_inc, true);  // Q1 = Q(x, v+Dv)
-            state_w_inc(i) -= Delta;
-
-            Jcolumn = (Q1 - Q0) * (-1.0 / Delta);  // - sign because R=-dQ/dv
-            R.col(i) = Jcolumn;
+        ChQuaternion<> q0(state_x.segment(3, 4));
+        std::vector<ChQuaternion<>> q_nodes(n_nodes);
+        std::vector<ChMatrix33<>> R_nodes(n_nodes);
+        std::vector<ChVector3d> rel_rot0(n_nodes, VNULL);
+        for (int i = 0; i < n_nodes; ++i) {
+            q_nodes[i] = ChQuaternion<>(state_x.segment(i * 7 + 3, 4));
+            R_nodes[i] = ChMatrix33<>(q_nodes[i]);
+            if (i > 0) {
+                ChQuaternion<> q_delta = q0.GetConjugate() * q_nodes[i];
+                ChVector3d dir;
+                double ang;
+                q_delta.GetAngleAxis(ang, dir);
+                rel_rot0[i] = dir * ang;
+            }
         }
-        H.block(0, 0, mrows_w, mrows_w) += Rfactor * R;
+
+        std::vector<ChMatrixNM<double, 6, 6>> F_mats(n_nodes);
+        std::vector<ChMatrixNM<double, 6, 6>> DG_mats(n_nodes);
+        ChMatrixDynamic<> N_fallback;
+        const bool has_cached_basis = ((int)N_b.size() == int_order_b && (int)w_b.size() == int_order_b && int_order_b > 0 && N_b[0].cols() == n_nodes);
+
+        for (int ig = 0; ig < int_order_b; ++ig) {
+            double w;
+            const ChMatrixDynamic<>* N_ptr = nullptr;
+            if (has_cached_basis) {
+                w = w_b[ig];
+                N_ptr = &N_b[ig];
+            } else {
+                double eta = ChQuadrature::GetStaticTables()->Lroots[int_order_b - 1][ig];
+                double u = c1 * eta + c2;
+                w = ChQuadrature::GetStaticTables()->Weight[int_order_b - 1][ig];
+                N_fallback.resize(2, n_nodes);
+                ChBasisToolsBSpline::BasisEvaluateDeriv(this->order, order, u, knots, N_fallback);
+                N_ptr = &N_fallback;
+            }
+            const ChMatrixDynamic<>& N = *N_ptr;
+
+            const double Jsu = this->Jacobian_b[ig];
+            const double inv_Jsu = 1.0 / Jsu;
+
+            ChVector3d da = VNULL;
+            for (int i = 1; i < n_nodes; ++i) {
+                da += rel_rot0[i] * N(0, i);
+            }
+            ChQuaternion<> qda;
+            qda.SetFromRotVec(da);
+            ChQuaternion<> qR = q0 * qda;
+            ChMatrix33<> R_sec(qR);
+
+            ChVector3d dr = VNULL;
+            ChVector3d drdt = VNULL;
+            ChVector3d dadt = VNULL;
+            for (int i = 0; i < n_nodes; ++i) {
+                const double dNi = N(1, i);
+                dr += ChVector3d(state_x.segment(i * 7, 3)) * dNi;
+                drdt += ChVector3d(state_w.segment(i * 6, 3)) * dNi;
+                dadt += q_nodes[i].Rotate(ChVector3d(state_w.segment(i * 6 + 3, 3))) * dNi;
+            }
+            dr *= inv_Jsu;
+            drdt *= inv_Jsu;
+            dadt *= inv_Jsu;
+
+            ChVector3d astrain_e_dt = R_sec.transpose() * drdt;
+            ChVector3d astrain_k_dt = R_sec.transpose() * dadt;
+
+            if (ig == 0) {
+                // Ensure lazy-initialized damping models (e.g. ChDampingCosseratRayleigh) cache stiffness data
+                ChVector3d n_tmp, m_tmp;
+                damping->ComputeStress(n_tmp, m_tmp, astrain_e_dt, astrain_k_dt);
+            }
+
+            ChMatrix66d D_sec;
+            damping->ComputeDampingMatrix(D_sec, astrain_e_dt, astrain_k_dt);
+
+            ChVector3d dr_loc = R_sec.transpose() * dr;
+            ChStarMatrix33<> dr_loc_tilde(dr_loc);
+
+            for (int i = 0; i < n_nodes; ++i) {
+                const double Ni = N(0, i);
+                const double dNi = N(1, i);
+                ChMatrix33<> A_i = R_nodes[i].transpose() * R_sec;
+                const double c_f = Rfactor * w * Jue * dNi;
+                const double c_c = -Rfactor * w * Jue * Jsu * Ni;
+
+                F_mats[i].setZero();
+                F_mats[i].block<3, 3>(0, 0) = c_f * R_sec;
+                F_mats[i].block<3, 3>(3, 0) = c_c * A_i * dr_loc_tilde;
+                F_mats[i].block<3, 3>(3, 3) = c_f * A_i;
+
+                ChMatrixNM<double, 6, 6> G_i;
+                G_i.setZero();
+                const double c_g = dNi * inv_Jsu;
+                G_i.block<3, 3>(0, 0) = c_g * R_sec.transpose();
+                G_i.block<3, 3>(3, 3) = c_g * A_i.transpose();
+                DG_mats[i] = D_sec * G_i;
+            }
+
+            for (int i = 0; i < n_nodes; ++i) {
+                for (int j = 0; j < n_nodes; ++j) {
+                    H.block<6, 6>(i * 6, j * 6) += F_mats[i] * DG_mats[j];
+                }
+            }
+        }
     }
 
     // Add inertial stiffness matrix and inertial damping matrix (gyroscopic damping),
@@ -340,30 +502,25 @@ void ChElementBeamIGA::ComputeKRMmatricesGlobal(ChMatrixRef H, double Kfactor, d
     //
 
     if (Mfactor) {
-        ChMatrixDynamic<> Mloc(6 * nodes.size(), 6 * nodes.size());
-        Mloc.setZero();
         ChMatrix33<> Mxw;
 
         if (ChElementBeamIGA::lumped_mass == true) {
             //
-            // "lumped" M mass matrix
+            // "lumped" M mass matrix (row-sum B-spline basis weights \int N_i ds)
             //
             ChMatrixNM<double, 6, 6> sectional_mass;
             this->section->GetInertia()->ComputeInertiaMatrix(sectional_mass);
 
-            double node_multiplier = length / (double)nodes.size();
+            std::vector<double> nodal_lengths;
+            ComputeNodalBasisWeights(order, int_order_b, knots, nodes, N_b, w_b, Jacobian_b, length, nodal_lengths);
             for (int i = 0; i < nodes.size(); ++i) {
+                double node_multiplier = nodal_lengths[i];
                 int stride = i * 6;
-                // if there is no mass center offset, the upper right and lower left blocks need not be rotated,
-                // hence it can be the simple (constant) expression
-                //   Mloc.block<6, 6>(stride, stride) += sectional_mass * (node_multiplier * Mfactor);
-                // but the more general case needs the rotations, hence:
-                Mloc.block<3, 3>(stride, stride) += sectional_mass.block<3, 3>(0, 0) * (node_multiplier * Mfactor);
-                Mloc.block<3, 3>(stride + 3, stride + 3) +=
-                    sectional_mass.block<3, 3>(3, 3) * (node_multiplier * Mfactor);
+                H.block<3, 3>(stride, stride) += sectional_mass.block<3, 3>(0, 0) * (node_multiplier * Mfactor);
+                H.block<3, 3>(stride + 3, stride + 3) += sectional_mass.block<3, 3>(3, 3) * (node_multiplier * Mfactor);
                 Mxw = nodes[i]->GetRotMat() * sectional_mass.block<3, 3>(0, 3) * (node_multiplier * Mfactor);
-                Mloc.block<3, 3>(stride, stride + 3) += Mxw;
-                Mloc.block<3, 3>(stride + 3, stride) += Mxw.transpose();
+                H.block<3, 3>(stride, stride + 3) += Mxw;
+                H.block<3, 3>(stride + 3, stride) += Mxw.transpose();
             }
         } else {
             //
@@ -377,74 +534,51 @@ void ChElementBeamIGA::ComputeKRMmatricesGlobal(ChMatrixRef H, double Kfactor, d
 
             double c1 = (u2 - u1) / 2;
             double c2 = (u2 + u1) / 2;
+            ChVectorDynamic<> N_fallback;
+            const bool has_cached_basis = ((int)N_b.size() == int_order_b && (int)w_b.size() == int_order_b && int_order_b > 0 && N_b[0].cols() == n_nodes);
 
             // Do quadrature over the Gauss points - reuse the "b" bend Gauss points
 
             for (int ig = 0; ig < int_order_b; ++ig) {
-                // abscissa in typical -1,+1 range:
-                double eta = ChQuadrature::GetStaticTables()->Lroots[int_order_b - 1][ig];
-                // abscissa in span range:
-                double u = (c1 * eta + c2);
-                // scaling = gauss weight
-                double w = ChQuadrature::GetStaticTables()->Weight[int_order_b - 1][ig];
+                double w;
+                if (!has_cached_basis) {
+                    double eta = ChQuadrature::GetStaticTables()->Lroots[int_order_b - 1][ig];
+                    double u = (c1 * eta + c2);
+                    w = ChQuadrature::GetStaticTables()->Weight[int_order_b - 1][ig];
+                    N_fallback.resize(n_nodes);
+                    ChBasisToolsBSpline::BasisEvaluate(this->order, order, u, knots, N_fallback);
+                } else {
+                    w = w_b[ig];
+                }
 
                 // Jacobian Jsu = ds/du
                 double Jsu = this->Jacobian_b[ig];
                 // Jacobian Jue = du/deta
                 double Jue = c1;
 
-                // compute the basis functions N(u) at given u:
-                int nspan = order;
-
-                ChVectorDynamic<> N((int)nodes.size());
-                ChBasisToolsBSpline::BasisEvaluate(this->order, nspan, u, knots, N);
-
-                /*
-                // interpolate rotation of section at given u, to compute R.
-                ChQuaternion<> q_delta;
-                ChVector3d da = VNULL;
-                ChVector3d delta_rot_dir;
-                double delta_rot_angle;
-                for (int i = 0; i < nodes.size(); ++i) {
-                    ChQuaternion<> q_i(state_x.segment(i * 7 + 3, 4));
-                    q_delta = nodes[0]->GetRot().GetConjugate() * q_i;
-                    q_delta.GetAngleAxis(delta_rot_angle, delta_rot_dir); // a_i = dir_i*angle_i (in spline local
-                reference, -PI..+PI) da += delta_rot_dir * delta_rot_angle * N(i);  // a = N_i*a_i
-                }
-                ChQuaternion<> qda; qda.SetFromRotVec(da);
-                ChQuaternion<> qR = nodes[0]->GetRot() * qda;
-
-                // compute the 3x3 rotation matrix R equivalent to quaternion above
-                ChMatrix33<> R(qR);
-                */
-
                 // A simplification, for moderate bending, ignore the difference between beam section R
                 // and R_i of nearby nodes, obtaining:
 
                 for (int i = 0; i < nodes.size(); ++i) {
+                    double Ni = has_cached_basis ? N_b[ig](0, i) : N_fallback(i);
                     for (int j = 0; j < nodes.size(); ++j) {
+                        double Nj = has_cached_basis ? N_b[ig](0, j) : N_fallback(j);
                         int istride = i * 6;
                         int jstride = j * 6;
 
-                        double Ni_Nj = N(i) * N(j);
+                        double Ni_Nj = Ni * Nj;
                         double gmassfactor = Mfactor * w * Jsu * Jue * Ni_Nj;
 
-                        // if there is no mass center offset, the upper right and lower left blocks need not be rotated,
-                        // hence it can be the simple (constant) expression
-                        //   Mloc.block<6, 6>(istride + 0, jstride + 0) += gmassfactor * sectional_mass;
-                        // but the more general case needs the rotations, hence:
-                        Mloc.block<3, 3>(istride, jstride) += sectional_mass.block<3, 3>(0, 0) * gmassfactor;
-                        Mloc.block<3, 3>(istride + 3, jstride + 3) += sectional_mass.block<3, 3>(3, 3) * gmassfactor;
+                        H.block<3, 3>(istride, jstride) += sectional_mass.block<3, 3>(0, 0) * gmassfactor;
+                        H.block<3, 3>(istride + 3, jstride + 3) += sectional_mass.block<3, 3>(3, 3) * gmassfactor;
                         Mxw = nodes[i]->GetRotMat() * sectional_mass.block<3, 3>(0, 3) * gmassfactor;
-                        Mloc.block<3, 3>(istride, jstride + 3) += Mxw;
-                        Mloc.block<3, 3>(istride + 3, jstride) += Mxw.transpose();
+                        H.block<3, 3>(istride, jstride + 3) += Mxw;
+                        H.block<3, 3>(istride + 3, jstride) += Mxw.transpose();
                     }
                 }
 
             }  // end loop on gauss points
         }
-
-        H.block(0, 0, Mloc.rows(), Mloc.cols()) += Mloc;
     }
 }
 
@@ -479,42 +613,58 @@ void ChElementBeamIGA::ComputeInternalForces_impl(ChVectorDynamic<>& Fi,
     //// TODO  maybe not needed: separate bending and shear integration points.
 
     // Do quadrature over the "b" bend Gauss points
+    const int n_nodes = (int)nodes.size();
+    const bool has_damping = (this->section->GetDamping() != nullptr);
+    const bool has_plasticity = (this->section->GetPlasticity() != nullptr);
+    const bool has_cached_basis = ((int)N_b.size() == int_order_b && (int)w_b.size() == int_order_b && int_order_b > 0 && N_b[0].cols() == n_nodes);
+
+    ChQuaternion<> q0(state_x.segment(3, 4));
+    std::vector<ChQuaternion<>> q_nodes(n_nodes);
+    std::vector<ChVector3d> rel_rot0(n_nodes, VNULL);
+    for (int i = 0; i < n_nodes; ++i) {
+        q_nodes[i] = ChQuaternion<>(state_x.segment(i * 7 + 3, 4));
+        if (i > 0) {
+            ChQuaternion<> q_delta = q0.GetConjugate() * q_nodes[i];
+            ChVector3d delta_rot_dir;
+            double delta_rot_angle;
+            q_delta.GetAngleAxis(delta_rot_angle, delta_rot_dir);
+            rel_rot0[i] = delta_rot_dir * delta_rot_angle;
+        }
+    }
+
+    ChMatrixDynamic<> N_fallback;
+    std::vector<std::unique_ptr<ChBeamMaterialInternalData>> foo_plastic_data;
+    if (has_plasticity && used_for_differentiation) {
+        this->section->GetPlasticity()->CreatePlasticityData(1, foo_plastic_data);
+    }
 
     for (int ig = 0; ig < int_order_b; ++ig) {
-        // abscissa in typical -1,+1 range:
-        double eta = ChQuadrature::GetStaticTables()->Lroots[int_order_b - 1][ig];
-        // abscissa in span range:
-        double u = (c1 * eta + c2);
-        // scaling = gauss weight
-        double w = ChQuadrature::GetStaticTables()->Weight[int_order_b - 1][ig];
+        double w;
+        const ChMatrixDynamic<>* N_ptr = nullptr;
+        if (has_cached_basis) {
+            w = w_b[ig];
+            N_ptr = &N_b[ig];
+        } else {
+            double eta = ChQuadrature::GetStaticTables()->Lroots[int_order_b - 1][ig];
+            double u = (c1 * eta + c2);
+            w = ChQuadrature::GetStaticTables()->Weight[int_order_b - 1][ig];
+            N_fallback.resize(2, n_nodes);
+            ChBasisToolsBSpline::BasisEvaluateDeriv(this->order, order, u, knots, N_fallback);
+            N_ptr = &N_fallback;
+        }
+        const ChMatrixDynamic<>& N = *N_ptr;
 
         // Jacobian Jsu = ds/du
         double Jsu = this->Jacobian_b[ig];
         // Jacobian Jue = du/deta
         double Jue = c1;
 
-        // compute the basis functions N(u) at given u:
-        int nspan = order;
-
-        ChMatrixDynamic<> N(2, (int)nodes.size());  // row n.0 contains N, row n.1 contains dN/du
-
-        ChBasisToolsBSpline::BasisEvaluateDeriv(this->order, nspan, u, knots,
-                                                N);  ///< here return N and dN/du
-
         // interpolate rotation of section at given u, to compute R.
         // Note: this is approximate.
         // A more precise method: use quaternion splines, as in Kim,Kim and Shin, 1995 paper.
-        ChQuaternion<> q_delta;
         ChVector3d da = VNULL;
-        ChVector3d delta_rot_dir;
-        double delta_rot_angle;
-        ChQuaternion<> q0(state_x.segment(3, 4));
-        for (int i = 0; i < nodes.size(); ++i) {
-            ChQuaternion<> q_i(state_x.segment(i * 7 + 3, 4));
-            q_delta = q0.GetConjugate() * q_i;
-            q_delta.GetAngleAxis(delta_rot_angle,
-                                 delta_rot_dir);  // a_i = dir_i*angle_i (in spline local reference, -PI..+PI)
-            da += delta_rot_dir * delta_rot_angle * N(0, i);  // a = N_i*a_i
+        for (int i = 1; i < n_nodes; ++i) {
+            da += rel_rot0[i] * N(0, i);  // a = N_i*a_i
         }
         ChQuaternion<> qda;
         qda.SetFromRotVec(da);
@@ -525,27 +675,20 @@ void ChElementBeamIGA::ComputeInternalForces_impl(ChVectorDynamic<>& Fi,
 
         // compute abs. spline gradient r'  = dr/ds
         ChVector3d dr;
-        for (int i = 0; i < nodes.size(); ++i) {
+        for (int i = 0; i < n_nodes; ++i) {
             ChVector3d r_i(state_x.segment(i * 7, 3));
             dr += r_i * N(1, i);  // dr/du = N_i'*r_i
         }
         // (note r'= dr/ds = dr/du du/ds = dr/du * 1/Jsu   where Jsu computed in SetupInitial)
         dr *= 1.0 / Jsu;
 
-        // compute abs. time rate of spline gradient  dr'/dt
-        ChVector3d drdt;
-        for (int i = 0; i < nodes.size(); ++i) {
-            ChVector3d drdt_i(state_w.segment(i * 6, 3));
-            drdt += drdt_i * N(1, i);
-        }
-        drdt *= 1.0 / Jsu;
-
         // compute abs spline rotation gradient q' = dq/ds
         // But.. easier to compute local gradient of spin vector a' = da/ds
         da = VNULL;
-        for (int i = 0; i < nodes.size(); ++i) {
-            ChQuaternion<> q_i(state_x.segment(i * 7 + 3, 4));
-            q_delta = qR.GetConjugate() * q_i;
+        for (int i = 0; i < n_nodes; ++i) {
+            ChQuaternion<> q_delta = qR.GetConjugate() * q_nodes[i];
+            ChVector3d delta_rot_dir;
+            double delta_rot_angle;
             q_delta.GetAngleAxis(delta_rot_angle,
                                  delta_rot_dir);  // a_i = dir_i*angle_i (in spline local reference, -PI..+PI)
             da += delta_rot_dir * delta_rot_angle * N(1, i);  // da/du = N_i'*a_i
@@ -553,27 +696,11 @@ void ChElementBeamIGA::ComputeInternalForces_impl(ChVectorDynamic<>& Fi,
         // (note a= da/ds = da/du du/ds = da/du * 1/Jsu   where Jsu computed in SetupInitial)
         da *= 1.0 / Jsu;
 
-        // compute abs rate of spline rotation gradient da'/dt
-        ChVector3d dadt;
-        for (int i = 0; i < nodes.size(); ++i) {
-            ChQuaternion<> q_i(state_x.segment(i * 7 + 3, 4));
-            ChVector3d wl_i(state_w.segment(i * 6 + 3, 3));  //  w in node csys
-            ChVector3d w_i = q_i.Rotate(wl_i);               // w in absolute csys
-            dadt += w_i * N(1, i);
-        }
-        dadt *= 1.0 / Jsu;
-
         // compute local epsilon strain:  strain_e= R^t * r' - {1, 0, 0}
         ChVector3d astrain_e = R.transpose() * dr - VECT_X - this->strain_e_0[ig];
 
-        // compute local time rate of strain:  strain_e_dt = R^t * dr'/dt
-        ChVector3d astrain_e_dt = R.transpose() * drdt;
-
         // compute local curvature strain:  strain_k= 2*[F(q*)(+)] * q' = 2*[F(q*)(+)] * N_i'*q_i = R^t * a' = a'_local
         ChVector3d astrain_k = da - this->strain_k_0[ig];
-
-        // compute local time rate of curvature strain:
-        ChVector3d astrain_k_dt = R.transpose() * dadt;
 
         // compute stress n  (local cut forces)
         // compute stress_m  (local cut torque)
@@ -581,16 +708,11 @@ void ChElementBeamIGA::ComputeInternalForces_impl(ChVectorDynamic<>& Fi,
         ChVector3d astress_m;
         ChBeamMaterialInternalData* aplastic_data_old = nullptr;
         ChBeamMaterialInternalData* aplastic_data = nullptr;
-        std::vector<std::unique_ptr<ChBeamMaterialInternalData>> foo_plastic_data;
-        if (this->section->GetPlasticity()) {
+        if (has_plasticity) {
             aplastic_data_old = this->plastic_data_old[ig].get();
-            aplastic_data = this->plastic_data[ig].get();
-            if (used_for_differentiation) {
-                // Avoid updating plastic_data_new if ComputeInternalForces_impl() called for computing
-                // stiffness matrix by backward differentiation. Otherwise pollutes the plastic_data integration.
-                this->section->GetPlasticity()->CreatePlasticityData(1, foo_plastic_data);
-                aplastic_data = foo_plastic_data[0].get();
-            }
+            // Avoid updating plastic_data_new if ComputeInternalForces_impl() called for computing
+            // stiffness matrix by differentiation. Otherwise pollutes the plastic_data integration.
+            aplastic_data = used_for_differentiation ? foo_plastic_data[0].get() : this->plastic_data[ig].get();
         }
         this->section->ComputeStress(astress_n, astress_m, astrain_e, astrain_k, aplastic_data, aplastic_data_old);
 
@@ -602,7 +724,22 @@ void ChElementBeamIGA::ComputeInternalForces_impl(ChVectorDynamic<>& Fi,
         }
 
         // add viscous damping
-        if (this->section->GetDamping()) {
+        if (has_damping) {
+            ChVector3d drdt;
+            ChVector3d dadt;
+            for (int i = 0; i < n_nodes; ++i) {
+                ChVector3d drdt_i(state_w.segment(i * 6, 3));
+                drdt += drdt_i * N(1, i);
+                ChVector3d wl_i(state_w.segment(i * 6 + 3, 3));  //  w in node csys
+                ChVector3d w_i = q_nodes[i].Rotate(wl_i);        // w in absolute csys
+                dadt += w_i * N(1, i);
+            }
+            drdt *= 1.0 / Jsu;
+            dadt *= 1.0 / Jsu;
+
+            ChVector3d astrain_e_dt = R.transpose() * drdt;
+            ChVector3d astrain_k_dt = R.transpose() * dadt;
+
             ChVector3d n_sp;
             ChVector3d m_sp;
             this->section->GetDamping()->ComputeStress(n_sp, m_sp, astrain_e_dt, astrain_k_dt);
@@ -615,7 +752,7 @@ void ChElementBeamIGA::ComputeInternalForces_impl(ChVectorDynamic<>& Fi,
         ChVector3d stress_n_abs = R * astress_n;
         ChVector3d stress_m_abs = R * astress_m;
 
-        for (int i = 0; i < nodes.size(); ++i) {
+        for (int i = 0; i < n_nodes; ++i) {
             // -Force_i = w * Jue * Jsu * Jsu^-1 * N' * R * C * (strain_e - strain_e0)
             //          = w * Jue                * N'         * stress_n_abs
             ChVector3d Force_i = stress_n_abs * N(1, i) * (-w * Jue);
@@ -625,9 +762,7 @@ void ChElementBeamIGA::ComputeInternalForces_impl(ChVectorDynamic<>& Fi,
             //             + w * Jue * Jsu *          R_i^t * N * skew(r')^t   * R * C * (strain_e - strain_e0)
             //           =   w * Jue * R_i^t                * N'               * stress_m_abs +
             //             + w * Jue * Jsu * R_i^t          * N * skew(r')^t   * stress_n_abs
-            ChQuaternion<> q_i(state_x.segment(i * 7 + 3, 4));
-            ChVector3d Torque_i = q_i.RotateBack(stress_m_abs * N(1, i) * (-w * Jue) -
-                                                 Vcross(dr, stress_n_abs) * N(0, i) * (-w * Jue * Jsu));
+            ChVector3d Torque_i = q_nodes[i].RotateBack(stress_m_abs * N(1, i) * (-w * Jue) - Vcross(dr, stress_n_abs) * N(0, i) * (-w * Jue * Jsu));
             Fi.segment(3 + i * 6, 3) += Torque_i.eigen();
         }
 
@@ -640,13 +775,14 @@ void ChElementBeamIGA::ComputeInternalForces_impl(ChVectorDynamic<>& Fi,
     if (ChElementBeamIGA::add_gyroscopic_terms == true) {
         if (ChElementBeamIGA::lumped_mass == true) {
             // CASE OF LUMPED MASS - faster
-            double node_multiplier = length / (double)nodes.size();
+            std::vector<double> nodal_lengths;
+            ComputeNodalBasisWeights(order, int_order_b, knots, nodes, N_b, w_b, Jacobian_b, length, nodal_lengths);
             ChVector3d mFcent_i;
             ChVector3d mTgyro_i;
-            for (int i = 0; i < nodes.size(); ++i) {
+            for (int i = 0; i < n_nodes; ++i) {
+                double node_multiplier = nodal_lengths[i];
                 this->section->GetInertia()->ComputeQuadraticTerms(mFcent_i, mTgyro_i, state_w.segment(3 + i * 6, 3));
-                ChQuaternion<> q_i(state_x.segment(i * 7 + 3, 4));
-                Fi.segment(i * 6, 3) -= node_multiplier * q_i.Rotate(mFcent_i).eigen();
+                Fi.segment(i * 6, 3) -= node_multiplier * q_nodes[i].Rotate(mFcent_i).eigen();
                 Fi.segment(3 + i * 6, 3) -= node_multiplier * mTgyro_i.eigen();
             }
         } else {
@@ -655,49 +791,46 @@ void ChElementBeamIGA::ComputeInternalForces_impl(ChVectorDynamic<>& Fi,
             ChVector3d mTgyro_i;
             // evaluate inertial quadratic forces using same gauss points used for bending
             for (int ig = 0; ig < int_order_b; ++ig) {
-                double eta = ChQuadrature::GetStaticTables()->Lroots[int_order_b - 1][ig];
-                double u = (c1 * eta + c2);
-                double w = ChQuadrature::GetStaticTables()->Weight[int_order_b - 1][ig];
+                double w;
+                const ChMatrixDynamic<>* N_ptr = nullptr;
+                if (has_cached_basis) {
+                    w = w_b[ig];
+                    N_ptr = &N_b[ig];
+                } else {
+                    double eta = ChQuadrature::GetStaticTables()->Lroots[int_order_b - 1][ig];
+                    double u = (c1 * eta + c2);
+                    w = ChQuadrature::GetStaticTables()->Weight[int_order_b - 1][ig];
+                    N_fallback.resize(1, n_nodes);
+                    ChBasisToolsBSpline::BasisEvaluateDeriv(this->order, order, u, knots, N_fallback);
+                    N_ptr = &N_fallback;
+                }
+                const ChMatrixDynamic<>& N = *N_ptr;
 
                 double Jsu = this->Jacobian_b[ig];
                 double Jue = c1;
-                int nspan = order;
-
-                ChMatrixDynamic<> N(1, (int)nodes.size());  // row n.0 contains N, row n.1 contains dN/du
-                ChBasisToolsBSpline::BasisEvaluateDeriv(this->order, nspan, u, knots,
-                                                        N);  ///< here return N and dN/du
 
                 // interpolate rotation of section at given u, to compute R.
                 // Note: this is approximate.
                 // A more precise method: use quaternion splines, as in Kim,Kim and Shin, 1995 paper.
-                ChQuaternion<> q_delta;
                 ChVector3d da = VNULL;
-                ChVector3d delta_rot_dir;
-                double delta_rot_angle;
-                ChQuaternion<> q0(state_x.segment(3, 4));
-                for (int i = 0; i < nodes.size(); ++i) {
-                    ChQuaternion<> q_i(state_x.segment(i * 7 + 3, 4));
-                    q_delta = q0.GetConjugate() * q_i;
-                    q_delta.GetAngleAxis(delta_rot_angle,
-                                         delta_rot_dir);  // a_i = dir_i*angle_i (in spline local reference, -PI..+PI)
-                    da += delta_rot_dir * delta_rot_angle * N(0, i);  // a = N_i*a_i
+                for (int i = 1; i < n_nodes; ++i) {
+                    da += rel_rot0[i] * N(0, i);  // a = N_i*a_i
                 }
                 ChQuaternion<> qda;
                 qda.SetFromRotVec(da);
                 ChQuaternion<> qR = q0 * qda;
 
                 ChVector3d w_sect;
-                for (int i = 0; i < nodes.size(); ++i) {
-                    ChQuaternion<> q_i(state_x.segment(i * 7 + 3, 4));
+                for (int i = 0; i < n_nodes; ++i) {
                     ChVector3d wl_i(state_w.segment(i * 6 + 3, 3));  //  w in node csys
-                    ChVector3d w_i = q_i.Rotate(wl_i);               // w in absolute csys
+                    ChVector3d w_i = q_nodes[i].Rotate(wl_i);        // w in absolute csys
                     w_sect += w_i * N(0, i);
                 }
                 w_sect = qR.RotateBack(w_sect);  // w in sectional csys
 
                 this->section->GetInertia()->ComputeQuadraticTerms(mFcent_i, mTgyro_i, w_sect);
 
-                for (int i = 0; i < nodes.size(); ++i) {
+                for (int i = 0; i < n_nodes; ++i) {
                     Fi.segment(i * 6, 3) -= w * Jsu * Jue * N(0, i) * qR.Rotate(mFcent_i).eigen();
                     Fi.segment(3 + i * 6, 3) -= w * Jsu * Jue * N(0, i) * mTgyro_i.eigen();
                 }
@@ -861,6 +994,8 @@ void ChElementBeamIGA::SetupInitial(ChSystem* system) {
     // Gauss points for "b" bend components:
 
     this->Jacobian_b.resize(int_order_b);
+    this->w_b.resize(int_order_b);
+    this->N_b.resize(int_order_b);
     this->strain_e_0.resize(int_order_b);
     this->strain_k_0.resize(int_order_b);
     this->stress_m.resize(int_order_b);
@@ -875,11 +1010,13 @@ void ChElementBeamIGA::SetupInitial(ChSystem* system) {
         double u = (c1 * eta + c2);
         // scaling = gauss weight * change of range:
         double w = ChQuadrature::GetStaticTables()->Weight[int_order_b - 1][ig];
+        this->w_b[ig] = w;
 
         // compute the basis functions N(u) at given u:
         int nspan = order;
 
-        ChMatrixDynamic<> N(2, (int)nodes.size());  // row n.0 contains N, row n.1 contains dN/du
+        ChMatrixDynamic<>& N = this->N_b[ig];
+        N.resize(2, (int)nodes.size());  // row n.0 contains N, row n.1 contains dN/du
 
         ChBasisToolsBSpline::BasisEvaluateDeriv(this->order, nspan, u, knots,
                                                 N);  ///< here return N and dN/du
