@@ -5,6 +5,7 @@ SET(TESTS
     utest_CH_shafts_clutch
     utest_CH_admm_boxed_clutch
     utest_CH_speed_motor_hht_startup
+    utest_CH_motor_linear_driveline
     utest_CH_link_mate_orthogonal_hht
     utest_CH_smc_jacobian
     utest_CH_compute_contact

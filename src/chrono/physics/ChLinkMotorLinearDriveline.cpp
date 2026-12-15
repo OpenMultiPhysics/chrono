@@ -246,26 +246,14 @@ void ChLinkMotorLinearDriveline::IntLoadConstraint_C(const unsigned int off_L, C
 
     unsigned int nc = mask.GetNumConstraints();
 
-    // compute custom violation C:
-    double cnstr_pos_error1 = GetMotorPos() - (innershaft1lin->GetPos());  // - innershaft2lin->GetPos());
+    // The inner constraints innerconstraint1lin, innerconstraint2lin, and innerconstraint2rot always load zero
+    // violation; compute custom position violation C for the relative linear displacement and lump it in the first
+    // inner constraint so the guide-side inner shafts remain purely velocity-level constraints.
+    double cnstr_pos_error1 = GetMotorPos() - (innershaft1lin->GetPos() - innershaft2lin->GetPos());
     double cnstr_violation1 = c * cnstr_pos_error1;
     if (do_clamp)
         cnstr_violation1 = std::min(std::max(cnstr_violation1, -recovery_clamp), recovery_clamp);
     Qc(off_L + nc + 0) += cnstr_violation1;
-
-    // Always drive inner linear shaft 2 to zero
-    // (hack! this is not exact if also the guide, part 2, moves fast?)
-    double cnstr_violation2 = c * -innershaft2lin->GetPos();
-    if (do_clamp)
-        cnstr_violation2 = std::min(std::max(cnstr_violation2, -recovery_clamp), recovery_clamp);
-    Qc(off_L + nc + 1) += cnstr_violation2;
-
-    // Always drive inner rotational shaft 2 to zero
-    // (hack! this is not exact if also the guide, part 2, rotates fast?)
-    double cnstr_violation2r = c * -innershaft2rot->GetPos();
-    if (do_clamp)
-        cnstr_violation2r = std::min(std::max(cnstr_violation2r, -recovery_clamp), recovery_clamp);
-    Qc(off_L + nc + 2) += cnstr_violation2r;
 }
 
 void ChLinkMotorLinearDriveline::IntLoadConstraint_Ct(const unsigned int off_L, ChVectorDynamic<>& Qc, const double c, const double c_vel) {
