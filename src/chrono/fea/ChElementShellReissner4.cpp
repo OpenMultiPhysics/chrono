@@ -150,39 +150,30 @@ double ChElementShellReissner4::xi_0[2] = {0., 0.};
 
 void ChElementShellReissner4::UpdateNodalAndAveragePosAndOrientation() {
     ChMatrix33<> Tn[NUMNODES];
-    ChMatrix33<> T_avg;
-    T_avg.setZero();
+    ChQuaternion<> q_sum(0, 0, 0, 0);
+    ChQuaternion<> q_ref;
     for (int i = 0; i < NUMNODES; i++) {
         xa[i] = this->m_nodes[i]->GetPos();
         Tn[i] = this->m_nodes[i]->GetRotMat() * iTa[i];
-        T_avg += this->m_nodes[i]->GetRotMat() * iTa[i];  //// TODO  use predicted rot?
+        ChQuaternion<> qi = Tn[i].GetQuaternion();
+        if (i == 0) {
+            q_ref = qi;
+        } else if (q_ref.Dot(qi) < 0) {
+            qi = -qi;
+        }
+        q_sum += qi;
     }
-    T_avg *= 0.25;
-    T_overline = rotutils::Rot(rotutils::VecRot(T_avg));
-    /*
-        // ***ALEX*** test an alternative for T_overline:
-        // average four rotations with quaternion averaging:
-        ChQuaternion<> qTa = Tn[0].GetQuaternion();
-        ChQuaternion<> qTb = Tn[1].GetQuaternion();
-        if ( (qTa ^ qTb) < 0)
-            qTb *= -1;
-        ChQuaternion<> qTc = Tn[2].GetQuaternion();
-        if ( (qTa ^ qTc) < 0)
-            qTc *= -1;
-        ChQuaternion<> qTd = Tn[3].GetQuaternion();
-        if ( (qTa ^ qTd) < 0)
-            qTd *= -1;
-        ChQuaternion<> Tavg =(qTa + qTb + qTc + qTd ).GetNormalized();
-        T_overline.SetFromQuaternion(Tavg);
-    */
+    if (q_sum.Length2() > 0) {
+        q_sum.Normalize();
+        T_overline.SetFromQuaternion(q_sum);
+    } else {
+        T_overline = Tn[0];
+    }
 
     ChMatrix33<> R_tilde_n[NUMNODES];
     for (int i = 0; i < NUMNODES; i++) {
         R_tilde_n[i] = T_overline.transpose() * Tn[i];
         phi_tilde_n[i] = rotutils::VecRot(R_tilde_n[i]);
-        // if (phi_tilde_n[i].Length()*CH_RAD_TO_DEG > 15)
-        //    std::cout << "WARNING phi_tilde_n[" << i << "]=" <<  phi_tilde_n[i].Length()*CH_RAD_TO_DEG << "deg" <<
-        //    std::endl;
     }
 }
 
@@ -234,8 +225,27 @@ void ChElementShellReissner4::ComputeInitialNodeOrientation() {
     InterpolateOrientation();
 }
 
+static void ComputeAvgRotJacobian(const ChMatrix33<>& T_overline, const ChVector3d phi_tilde_n[4], ChMatrix33<> M_bar[4]) {
+    double r = 0.0;
+    double c_n[4];
+    ChVector3d v_bar_n[4];
+    for (int n = 0; n < 4; n++) {
+        double theta = phi_tilde_n[n].Length();
+        c_n[n] = std::cos(0.5 * theta);
+        double s_half = (theta < 1e-10) ? 0.5 : std::sin(0.5 * theta) / theta;
+        v_bar_n[n] = T_overline * (phi_tilde_n[n] * s_half);
+        r += c_n[n];
+    }
+    double inv_r = (r > 0.0) ? (1.0 / r) : 0.25;
+    for (int n = 0; n < 4; n++) {
+        M_bar[n] = (ChMatrix33<>(c_n[n]) - ChStarMatrix33<>(v_bar_n[n])) * inv_r;
+    }
+}
+
 void ChElementShellReissner4::InterpolateOrientation() {
     ChMatrix33<> DRot_I_phi_tilde_n_MT_T_overline[NUMNODES];
+    ChMatrix33<> M_bar[NUMNODES];
+    ComputeAvgRotJacobian(T_overline, phi_tilde_n, M_bar);
     ChMatrix33<> Ri, Gammai;
     for (int n = 0; n < NUMNODES; n++) {
         ChMatrix33<> mDrot_I = rotutils::DRot_I(phi_tilde_n[n]);
@@ -252,8 +262,14 @@ void ChElementShellReissner4::InterpolateOrientation() {
 #endif
         T_i[i] = T_overline * Ri * iTa_i[i];
         ChMatrix33<> T_overline_Gamma_tilde_i(T_overline * Gammai);
+        ChMatrix33<> D_sum;
+        D_sum.setZero();
+        for (int m = 0; m < NUMNODES; m++) {
+            D_sum += DRot_I_phi_tilde_n_MT_T_overline[m] * LI[m](xi_i[i]);
+        }
         for (int n = 0; n < NUMNODES; n++) {
-            Phi_Delta_i[i][n] = T_overline_Gamma_tilde_i * DRot_I_phi_tilde_n_MT_T_overline[n];
+            ChMatrix33<> dphi_i_dn = DRot_I_phi_tilde_n_MT_T_overline[n] * LI[n](xi_i[i]) - D_sum * M_bar[n];
+            Phi_Delta_i[i][n] = M_bar[n] + T_overline_Gamma_tilde_i * dphi_i_dn;
         }
     }
     ChVector3d phi_tilde_0 = Interp(phi_tilde_n, xi_0);
@@ -266,14 +282,22 @@ void ChElementShellReissner4::InterpolateOrientation() {
 #endif
         T_A[i] = T_overline * Ri * iTa_A[i];
         ChMatrix33<> T_overline_Gamma_tilde_A(T_overline * Gammai);
+        ChMatrix33<> D_sum;
+        D_sum.setZero();
+        for (int m = 0; m < NUMNODES; m++) {
+            D_sum += DRot_I_phi_tilde_n_MT_T_overline[m] * LI[m](xi_A[i]);
+        }
         for (int n = 0; n < NUMNODES; n++) {
-            Phi_Delta_A[i][n] = T_overline_Gamma_tilde_A * DRot_I_phi_tilde_n_MT_T_overline[n];
+            ChMatrix33<> dphi_A_dn = DRot_I_phi_tilde_n_MT_T_overline[n] * LI[n](xi_A[i]) - D_sum * M_bar[n];
+            Phi_Delta_A[i][n] = M_bar[n] + T_overline_Gamma_tilde_A * dphi_A_dn;
         }
     }
 }
 
 void ChElementShellReissner4::ComputeIPCurvature() {
     ChMatrix33<> Gamma_I_n_MT_T_overline[NUMNODES];
+    ChMatrix33<> M_bar[NUMNODES];
+    ComputeAvgRotJacobian(T_overline, phi_tilde_n, M_bar);
     for (int n = 0; n < NUMNODES; n++) {
         ChMatrix33<> mDrot_I = rotutils::DRot_I(phi_tilde_n[n]);
 #ifdef CHSIMPLIFY_DROT
@@ -298,16 +322,30 @@ void ChElementShellReissner4::ComputeIPCurvature() {
         tmp1 = T_overline;
         tmp2 = T_overline;
 #endif
+        ChMatrix33<> D_sum_L;
+        ChMatrix33<> D_sum_d1;
+        ChMatrix33<> D_sum_d2;
+        D_sum_L.setZero();
+        D_sum_d1.setZero();
+        D_sum_d2.setZero();
+        for (int m = 0; m < NUMNODES; m++) {
+            D_sum_L += Gamma_I_n_MT_T_overline[m] * LI[m](xi_i[i]);
+            D_sum_d1 += Gamma_I_n_MT_T_overline[m] * L_alpha_beta_i[i](m, 0);
+            D_sum_d2 += Gamma_I_n_MT_T_overline[m] * L_alpha_beta_i[i](m, 1);
+        }
+        ChStarMatrix33<> k1_skew_neg(-k_1_i[i]);
+        ChStarMatrix33<> k2_skew_neg(-k_2_i[i]);
         for (int n = 0; n < NUMNODES; n++) {
-            Kappa_delta_i_1[i][n] =
-                tmp1 * Gamma_I_n_MT_T_overline[n] * LI[n](xi_i[i]) + Phi_Delta_i[i][n] * L_alpha_beta_i[i](n, 0);
-            Kappa_delta_i_2[i][n] =
-                tmp2 * Gamma_I_n_MT_T_overline[n] * LI[n](xi_i[i]) + Phi_Delta_i[i][n] * L_alpha_beta_i[i](n, 1);
+            ChMatrix33<> dphi_i_dn = Gamma_I_n_MT_T_overline[n] * LI[n](xi_i[i]) - D_sum_L * M_bar[n];
+            ChMatrix33<> dphi_1_dn = Gamma_I_n_MT_T_overline[n] * L_alpha_beta_i[i](n, 0) - D_sum_d1 * M_bar[n];
+            ChMatrix33<> dphi_2_dn = Gamma_I_n_MT_T_overline[n] * L_alpha_beta_i[i](n, 1) - D_sum_d2 * M_bar[n];
+            Kappa_delta_i_1[i][n] = k1_skew_neg * M_bar[n] + tmp1 * dphi_i_dn + T_overlineGamma_tilde_i * dphi_1_dn;
+            Kappa_delta_i_2[i][n] = k2_skew_neg * M_bar[n] + tmp2 * dphi_i_dn + T_overlineGamma_tilde_i * dphi_2_dn;
         }
     }
 }
 
-ChElementShellReissner4::ChElementShellReissner4() : tot_thickness(0) {
+ChElementShellReissner4::ChElementShellReissner4() : tot_thickness(0), m_mass_computed(false) {
     m_nodes.resize(4);
 
     // add here other constructor-time initializations
@@ -344,6 +382,7 @@ void ChElementShellReissner4::SetNodes(std::shared_ptr<ChNodeFEAxyzrot> nodeA,
     mvars.push_back(&m_nodes[2]->Variables());
     mvars.push_back(&m_nodes[3]->Variables());
     Kmatr.SetVariables(mvars);
+    m_mass_computed = false;
 }
 
 ChVector3d ChElementShellReissner4::EvaluateGP(int igp) {
@@ -379,6 +418,7 @@ void ChElementShellReissner4::SetLayerZreferenceCentered() {
     for (size_t kl = 0; kl < m_layers.size(); kl++) {
         m_layers_z.push_back(m_layers_z[kl] + m_layers[kl].GetThickness());
     }
+    m_mass_computed = false;
 }
 
 void ChElementShellReissner4::SetLayerZreference(double z_from_bottom) {
@@ -394,6 +434,7 @@ void ChElementShellReissner4::SetLayerZreference(double z_from_bottom) {
     for (size_t kl = 0; kl < m_layers.size(); kl++) {
         m_layers_z.push_back(m_layers_z[kl] + m_layers[kl].GetThickness());
     }
+    m_mass_computed = false;
 }
 
 // -----------------------------------------------------------------------------
@@ -410,6 +451,7 @@ void ChElementShellReissner4::SetAsNeutral() {
     GetNodeB()->GetX0ref().SetRot(GetNodeB()->GetRot());
     GetNodeC()->GetX0ref().SetRot(GetNodeC()->GetRot());
     GetNodeD()->GetX0ref().SetRot(GetNodeD()->GetRot());
+    m_mass_computed = false;
 }
 
 // -----------------------------------------------------------------------------
@@ -614,22 +656,31 @@ void ChElementShellReissner4::GetStateBlock(ChVectorDynamic<>& mD) {
 void ChElementShellReissner4::ComputeKRMmatricesGlobal(ChMatrixRef H, double Kfactor, double Rfactor, double Mfactor) {
     assert((H.rows() == 24) && (H.cols() == 24));
 
-    // Calculate the mass matrix
-    ComputeMassMatrix();
-
     // Calculate the linear combination Kfactor*[K] + Rfactor*[R]
-    ComputeInternalJacobians(Kfactor, Rfactor);
+    if (Kfactor == 0 && Rfactor == 0) {
+        m_JacobianMatrix.setZero();
+    } else {
+        ComputeInternalJacobians(Kfactor, Rfactor);
+    }
 
     // Load Jac + Mfactor*[M] into H
-    for (int i = 0; i < 24; i++)
-        for (int j = 0; j < 24; j++)
-            H(i, j) = m_JacobianMatrix(i, j) + Mfactor * m_MassMatrix(i, j);
+    if (Mfactor != 0) {
+        if (!m_mass_computed)
+            ComputeMassMatrix();
+        else
+            UpdateMassMatrix();
+        H = m_JacobianMatrix + Mfactor * m_MassMatrix;
+    } else {
+        H = m_JacobianMatrix;
+    }
 }
 
 // Return the mass matrix.
 void ChElementShellReissner4::ComputeMmatrixGlobal(ChMatrixRef M) {
-    // Calculate the mass matrix
-    ComputeMassMatrix();
+    if (!m_mass_computed)
+        ComputeMassMatrix();
+    else
+        UpdateMassMatrix();
 
     M = m_MassMatrix;
 }
@@ -664,12 +715,14 @@ void ChElementShellReissner4::ComputeMassMatrix() {
         double Iyy = (std::pow(this->GetLengthX(), 2) + std::pow(tot_thickness, 2)) * (1. / 12.) * (1. / 4.) * nodemass;
         double Izz =
             (std::pow(this->GetLengthX(), 2) + std::pow(this->GetLengthY(), 2)) * (1. / 12.) * (1. / 4.) * nodemass;
-        ChMatrix33<> box_inertia(ChVector3d(Ixx, Iyy, Izz));
+        m_box_inertia[n] = ChVector3d(Ixx, Iyy, Izz);
+        ChMatrix33<> box_inertia(m_box_inertia[n]);
         // ..and rotate inertia in local system of node: (local because ystem-level rotational coords of nodes are
         // ang.vel in loc sys)
         // I' = A'* T * I * T' * A
         //    = Rot * I * Rot'
         ChMatrix33<> Rot = m_nodes[n]->GetRotMat().transpose() * T_i[igp];
+        m_cached_rot[n] = Rot;
         ChMatrix33<> Rot_I(Rot * box_inertia);
         ChMatrix33<> inertia_n;
         inertia_n = Rot_I * Rot.transpose();
@@ -681,6 +734,23 @@ void ChElementShellReissner4::ComputeMassMatrix() {
         m_MassMatrix.block(node_off + 3, node_off + 3, 3, 3) = inertia_n;
 
     }  // end loop on nodes
+
+    m_mass_computed = true;
+}
+
+void ChElementShellReissner4::UpdateMassMatrix() {
+    for (int n = 0; n < NUMNODES; n++) {
+        int igp = (n + 2) % 4;
+        ChMatrix33<> Rot = m_nodes[n]->GetRotMat().transpose() * T_i[igp];
+        if ((Rot.array() != m_cached_rot[n].array()).any()) {
+            m_cached_rot[n] = Rot;
+            ChMatrix33<> box_inertia(m_box_inertia[n]);
+            ChMatrix33<> Rot_I(Rot * box_inertia);
+            ChMatrix33<> inertia_n(Rot_I * Rot.transpose());
+            int node_off = n * 6;
+            m_MassMatrix.block(node_off + 3, node_off + 3, 3, 3) = inertia_n;
+        }
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -715,19 +785,17 @@ void ChElementShellReissner4::ComputeInternalForces(ChVectorDynamic<>& Fi) {
 
         // parte variabile di B_overline_i
         for (int n = 0; n < NUMNODES; n++) {
-            ChMatrix33<> Phi_Delta_i_n_LI_i = Phi_Delta_i[i][n] * LI[n](xi_i[i]);
-
             // delta epsilon_tilde_1_i
             block = T_i[i] * L_alpha_beta_i[i](n, 0);
             B_overline_i[i].block(0, 6 * n, 3, 3) = block.transpose();
-            block = T_i[i].transpose() * myi_1_X * Phi_Delta_i_n_LI_i;
+            block = T_i[i].transpose() * myi_1_X * Phi_Delta_i[i][n];
             block = block * m_nodes[n]->GetRotMat();  //// NEEDED because rotations are body-relative
             B_overline_i[i].block(0, 3 + 6 * n, 3, 3) = block;
 
             // delta epsilon_tilde_2_i
             block = T_i[i] * L_alpha_beta_i[i](n, 1);
             B_overline_i[i].block(3, 6 * n, 3, 3) = block.transpose();
-            block = T_i[i].transpose() * myi_2_X * Phi_Delta_i_n_LI_i;
+            block = T_i[i].transpose() * myi_2_X * Phi_Delta_i[i][n];
             block = block * m_nodes[n]->GetRotMat();  //// NEEDED because rotations are body-relative
             B_overline_i[i].block(3, 3 + 6 * n, 3, 3) = block;
 
@@ -736,12 +804,12 @@ void ChElementShellReissner4::ComputeInternalForces(ChVectorDynamic<>& Fi) {
             InterpDeriv(phi_tilde_n, L_alpha_beta_i[i], phi_tilde_1_i, phi_tilde_2_i);
 
             // delta k_tilde_1_i
-            block = T_i[i].transpose() * mk_1_X * Phi_Delta_i_n_LI_i + T_i[i].transpose() * Kappa_delta_i_1[i][n];
+            block = T_i[i].transpose() * mk_1_X * Phi_Delta_i[i][n] + T_i[i].transpose() * Kappa_delta_i_1[i][n];
             block = block * m_nodes[n]->GetRotMat();  //// NEEDED because rotations are body-relative
             B_overline_i[i].block(6, 3 + 6 * n, 3, 3) = block;
 
             // delta k_tilde_2_i
-            block = T_i[i].transpose() * mk_2_X * Phi_Delta_i_n_LI_i + T_i[i].transpose() * Kappa_delta_i_2[i][n];
+            block = T_i[i].transpose() * mk_2_X * Phi_Delta_i[i][n] + T_i[i].transpose() * Kappa_delta_i_2[i][n];
             block = block * m_nodes[n]->GetRotMat();  //// NEEDED because rotations are body-relative
             B_overline_i[i].block(9, 3 + 6 * n, 3, 3) = block;
 
@@ -762,7 +830,7 @@ void ChElementShellReissner4::ComputeInternalForces(ChVectorDynamic<>& Fi) {
             D_overline_i[i].block(9, 3 + 6 * n, 3, 3) = block;
 
             // phi_delta
-            block = Phi_Delta_i_n_LI_i * m_nodes[n]->GetRotMat();  //// NEEDED because rotations are body-relative
+            block = Phi_Delta_i[i][n] * m_nodes[n]->GetRotMat();  //// NEEDED because rotations are body-relative
             D_overline_i[i].block(12, 3 + 6 * n, 3, 3) = block;
         }
     }
@@ -787,19 +855,17 @@ void ChElementShellReissner4::ComputeInternalForces(ChVectorDynamic<>& Fi) {
         ChMatrix33<> block;
 
         for (int n = 0; n < NUMNODES; n++) {
-            ChMatrix33<> Phi_Delta_A_n_LI_i = Phi_Delta_A[i][n] * LI[n](xi_A[i]);
-
             // delta epsilon_tilde_1_A
             block = T_A[i].transpose() * L_alpha_beta_A[i](n, 0);
             B_overline_A.block(0, 6 * n, 3, 3) = block;
-            block = T_A[i].transpose() * myA_1_X * Phi_Delta_A_n_LI_i;
+            block = T_A[i].transpose() * myA_1_X * Phi_Delta_A[i][n];
             block = block * this->m_nodes[n]->GetRotMat();  //// NEEDED because in chrono rotations are body-relative
             B_overline_A.block(0, 3 + 6 * n, 3, 3) = block;
 
             // delta epsilon_tilde_2_A
             block = T_A[i].transpose() * L_alpha_beta_A[i](n, 1);
             B_overline_A.block(3, 6 * n, 3, 3) = block;
-            block = T_A[i].transpose() * myA_2_X * Phi_Delta_A_n_LI_i;
+            block = T_A[i].transpose() * myA_2_X * Phi_Delta_A[i][n];
             block = block * this->m_nodes[n]->GetRotMat();  //// NEEDED because in chrono rotations are body-relative
             B_overline_A.block(3, 3 + 6 * n, 3, 3) = block;
         }
@@ -900,6 +966,8 @@ void ChElementShellReissner4::ComputeInternalForces(ChVectorDynamic<>& Fi) {
         G_i[i].block(12, 9, 3, 3) = Tm2_tilde;
         G_i[i].block(0, 12, 3, 3) = Tn1_tilde.transpose();
         G_i[i].block(3, 12, 3, 3) = Tn2_tilde.transpose();
+        G_i[i].block(6, 12, 3, 3) = Tm1_tilde.transpose();
+        G_i[i].block(9, 12, 3, 3) = Tm2_tilde.transpose();
         G_i[i].block(12, 12, 3, 3) = Hh;
     }
 
@@ -919,6 +987,15 @@ void ChElementShellReissner4::ComputeInternalForces(ChVectorDynamic<>& Fi) {
     }
 
     // Add damping:
+    bool has_damping = false;
+    for (size_t il = 0; il < this->m_layers.size(); ++il) {
+        if (m_layers[il].GetMaterial()->GetDamping()) {
+            has_damping = true;
+            break;
+        }
+    }
+    if (!has_damping)
+        return;
 
     // fills velocities with speeds of nodes:
     // {dxdt_1, angular_vel_1,  dxdt_2, angular_vel_2, ...}
@@ -976,6 +1053,19 @@ void ChElementShellReissner4::ComputeInternalForces(ChVectorDynamic<>& Fi) {
 void ChElementShellReissner4::ComputeInternalJacobians(double Kfactor, double Rfactor) {
     m_JacobianMatrix.setZero();
 
+    bool has_damping = false;
+    if (Rfactor != 0) {
+        for (size_t il = 0; il < m_layers.size(); ++il) {
+            if (m_layers[il].GetMaterial()->GetDamping()) {
+                has_damping = true;
+                break;
+            }
+        }
+    }
+
+    if (Kfactor == 0 && !has_damping)
+        return;
+
     // tangente
 
     ChMatrixNM<double, 24, 24> Kg;
@@ -985,76 +1075,77 @@ void ChElementShellReissner4::ComputeInternalJacobians(double Kfactor, double Rf
     ChMatrixNM<double, IDOFS, IDOFS> K_beta_beta;
 
     for (int i = 0; i < NUMIP; i++) {
-        // GEOMETRIC STIFFNESS Kg:
-
-        Kg = D_overline_i[i].transpose() * G_i[i] * D_overline_i[i];
-
-        // MATERIAL STIFFNESS Km:
-
         ChMatrixNM<double, 12, 12> C;
         ChMatrixNM<double, 12, 12> l_C;
-        C.setZero();
-        l_C.setZero();
-        // loop on layers
-        for (size_t il = 0; il < m_layers.size(); ++il) {
-            // compute layer tang. material stiff, and accumulate
-            m_layers[il].GetMaterial()->ComputeStiffnessMatrix(
-                l_C, eps_tilde_1_i[i], eps_tilde_2_i[i], k_tilde_1_i[i], k_tilde_2_i[i], m_layers_z[il],
-                m_layers_z[il + 1],
-                m_layers[il]
-                    .GetFiberAngle());  // ***TODO*** use the total epsilon including the 'hat' component from EAS
-            C += l_C;
-        }
-
-        Km = B_overline_i[i].transpose() * C * B_overline_i[i];
-
-        // EAS STIFFNESS K_beta_q:
-        K_beta_q = P_i[i].transpose() * C * B_overline_i[i];
-
-        // EAS STIFFNESS K_beta_beta:
-        K_beta_beta = P_i[i].transpose() * C * P_i[i];
-
-        // Assembly the entire jacobian
-        //  [ Km   Kbq' ]
-        //  [ Kbq  Kbb  ]
-
         double dCoef = 1.0;  //// TODO  autoset this
 
-        Km *= (alpha_i[i] * w_i[i] * dCoef * Kfactor);  // was: ... * dCoef * (Kfactor+Rfactor * m_Alpha));
-        m_JacobianMatrix += Km;
+        if (Kfactor != 0) {
+            // GEOMETRIC STIFFNESS Kg:
+
+            Kg = D_overline_i[i].transpose() * G_i[i] * D_overline_i[i];
+
+            // MATERIAL STIFFNESS Km:
+
+            C.setZero();
+            l_C.setZero();
+            // loop on layers
+            for (size_t il = 0; il < m_layers.size(); ++il) {
+                // compute layer tang. material stiff, and accumulate
+                m_layers[il].GetMaterial()->ComputeStiffnessMatrix(l_C, eps_tilde_1_i[i], eps_tilde_2_i[i], k_tilde_1_i[i], k_tilde_2_i[i], m_layers_z[il], m_layers_z[il + 1],
+                                                                   m_layers[il].GetFiberAngle());  // ***TODO*** use the total epsilon including the 'hat' component from EAS
+                C += l_C;
+            }
+
+            Km = B_overline_i[i].transpose() * C * B_overline_i[i];
+
+            // Assembly the entire jacobian
+            //  [ Km   Kbq' ]
+            //  [ Kbq  Kbb  ]
+
+            Km *= (alpha_i[i] * w_i[i] * dCoef * Kfactor);  // was: ... * dCoef * (Kfactor+Rfactor * m_Alpha));
+            m_JacobianMatrix += Km;
 
 #ifdef CHUSE_KGEOMETRIC
-        Kg *= (alpha_i[i] * w_i[i] * dCoef * Kfactor);
-        m_JacobianMatrix += Kg;
+            Kg *= (alpha_i[i] * w_i[i] * dCoef * Kfactor);
+            m_JacobianMatrix += Kg;
 #endif
 
 #ifdef CHUSE_EAS
-        K_beta_q *= (alpha_i[i] * w_i[i] * Kfactor);
-        K_beta_beta *= (alpha_i[i] * (w_i[i] / dCoef) * Kfactor);
+            // EAS STIFFNESS K_beta_q:
+            K_beta_q = P_i[i].transpose() * C * B_overline_i[i];
 
-        m_JacobianMatrix.block(24, 0, 7, 24) += K_beta_q;
-        m_JacobianMatrix.block(0, 24, 24, 7) += K_beta_q.transpose();
-        m_JacobianMatrix.block(24, 24, 7, 7) += K_beta_beta;
+            // EAS STIFFNESS K_beta_beta:
+            K_beta_beta = P_i[i].transpose() * C * P_i[i];
+
+            K_beta_q *= (alpha_i[i] * w_i[i] * Kfactor);
+            K_beta_beta *= (alpha_i[i] * (w_i[i] / dCoef) * Kfactor);
+
+            m_JacobianMatrix.block(24, 0, 7, 24) += K_beta_q;
+            m_JacobianMatrix.block(0, 24, 24, 7) += K_beta_q.transpose();
+            m_JacobianMatrix.block(24, 24, 7, 7) += K_beta_beta;
 #endif
+        }
 
         // Damping matrix
-
-        C.setZero();
-        l_C.setZero();
-        // loop on layers
-        for (size_t il = 0; il < m_layers.size(); ++il) {
-            // compute layer damping matrix
-            if (m_layers[il].GetMaterial()->GetDamping()) {
-                m_layers[il].GetMaterial()->GetDamping()->ComputeDampingMatrix(
-                    l_C, VNULL, VNULL, VNULL, VNULL,  //// TODO  should be more general: eps_dt_tilde_1_i[i],
-                                                      // eps_dt_tilde_2_i[i], k_dt_tilde_1_i[i], k_dt_tilde_2_i[i],
-                    m_layers_z[il], m_layers_z[il + 1], m_layers[il].GetFiberAngle());
-                C += l_C;
+        if (has_damping) {
+            C.setZero();
+            l_C.setZero();
+            // loop on layers
+            for (size_t il = 0; il < m_layers.size(); ++il) {
+                // compute layer damping matrix
+                if (m_layers[il].GetMaterial()->GetDamping()) {
+                    m_layers[il].GetMaterial()->GetDamping()->ComputeDampingMatrix(l_C, VNULL, VNULL, VNULL, VNULL,  //// TODO  should be more general: eps_dt_tilde_1_i[i],
+                                                                                                                     // eps_dt_tilde_2_i[i], k_dt_tilde_1_i[i], k_dt_tilde_2_i[i],
+                                                                                   m_layers_z[il], m_layers_z[il + 1], m_layers[il].GetFiberAngle());
+                    C += l_C;
+                }
+            }
+            if (!C.isZero()) {
+                Rm = B_overline_i[i].transpose() * C * B_overline_i[i];
+                Rm *= (alpha_i[i] * w_i[i] * dCoef * Rfactor);
+                m_JacobianMatrix += Rm;
             }
         }
-        Rm = B_overline_i[i].transpose() * C * B_overline_i[i];
-        Rm *= (alpha_i[i] * w_i[i] * dCoef * Rfactor);
-        m_JacobianMatrix += Rm;
     }
 }
 

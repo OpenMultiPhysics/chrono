@@ -196,6 +196,7 @@ class ChApi ChElementShellReissner4 : public ChElementShell, public ChLoadableUV
     /// such as the local stiffness of each element (if any), the mass, etc.
     virtual void SetupInitial(ChSystem* system) override;
 
+    void UpdateMassMatrix();
     void UpdateNodalAndAveragePosAndOrientation();
     void ComputeInitialNodeOrientation();
     void InterpolateOrientation();
@@ -217,6 +218,9 @@ class ChApi ChElementShellReissner4 : public ChElementShell, public ChLoadableUV
 
     ChMatrixNM<double, 24, 24> m_MassMatrix;      ///< mass matrix
     ChMatrixNM<double, 24, 24> m_JacobianMatrix;  ///< Jacobian matrix (Kfactor*[K] + Rfactor*[R])
+    ChVector3d m_box_inertia[4];                  ///< cached diagonal rotational inertia per node
+    ChMatrix33<> m_cached_rot[4];                 ///< last relative frame used for rotational inertia
+    bool m_mass_computed;                         ///< whether m_MassMatrix invariants have been computed
 
     //
     // from original MBDyn
