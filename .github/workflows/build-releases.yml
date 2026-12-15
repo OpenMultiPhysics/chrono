@@ -104,7 +104,7 @@ jobs:
         uses: mamba-org/setup-micromamba@v2
         with:
           environment-name: mkl
-          create-args: mkl-devel hdf5=1.14.6 vulkan-headers vulkan-loader glslang
+          create-args: mkl-devel hdf5=1.14.6 vulkan-headers libvulkan-loader glslang
           micromamba-root-path: ${{ runner.temp }}/micromamba
           cache-environment: true
           init-shell: none
