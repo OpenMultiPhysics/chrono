@@ -1378,6 +1378,7 @@ install(FILES ${Chrono_sensor_SENSORS_HEADERS} DESTINATION include/chrono_sensor
 install(FILES ${Chrono_sensor_UTILS_HEADERS}   DESTINATION include/chrono_sensor/utils)
 install(FILES ${Chrono_sensor_OPTIX_HEADERS}   DESTINATION include/chrono_sensor/optix)
 install(FILES ${Chrono_sensor_VULKAN_HEADERS}  DESTINATION include/chrono_sensor/vulkan)
+install(FILES ${Chrono_sensor_METAL_HEADERS}   DESTINATION include/chrono_sensor/metal)
 install(FILES ${Chrono_sensor_FILTERS_HEADERS} DESTINATION include/chrono_sensor/filters)
 install(FILES ${Chrono_sensor_CUDA_HEADERS}    DESTINATION include/chrono_sensor/cuda)
 install(FILES ${Chrono_sensor_RT_HEADERS}      DESTINATION include/chrono_sensor/optix/shaders)
