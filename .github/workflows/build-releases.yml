@@ -2,8 +2,8 @@ name: Build and release prebuilt packages
 
 on:
   push:
-    branches: ["**"]
-    tags: ["**"]
+    branches: ["develop"]
+    tags: ["v*", "release-*"]
   workflow_dispatch:
 
 permissions:
