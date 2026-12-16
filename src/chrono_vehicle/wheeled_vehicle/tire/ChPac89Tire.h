@@ -172,6 +172,7 @@ class CH_VEHICLE_API ChPac89Tire : public ChForceElementTire {
     }
 
     void CombinedCoulombForces(double& fx, double& fy, double fz, double muscale);
+    void CombinedCoulombForces(double& fx, double& fy, double fz, double muscale, double step);
 
     struct TireStates {
         double cp_long_slip;     // contact path - longitudinal slip state (kappa)

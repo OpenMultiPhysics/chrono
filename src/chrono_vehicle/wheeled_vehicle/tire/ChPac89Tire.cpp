@@ -157,7 +157,7 @@ void ChPac89Tire::Advance(double step) {
     double My = 0;
     double Mz = 0;
 
-    CombinedCoulombForces(Fx0, Fy0, m_data.normal_force, mu_scale);
+    CombinedCoulombForces(Fx0, Fy0, m_data.normal_force, mu_scale, step);
 
     // Calculate alpha and gamma (in degrees) and kappa (percentage).
     // Clamp |gamma| to specified value (limit due to tire testing, avoids erratic extrapolation)
@@ -253,13 +253,14 @@ void ChPac89Tire::Advance(double step) {
 }
 
 void ChPac89Tire::CombinedCoulombForces(double& fx, double& fy, double fz, double muscale) {
-    ChVector2d F;
+    CombinedCoulombForces(fx, fy, fz, muscale, m_stepsize);
+}
+
+void ChPac89Tire::CombinedCoulombForces(double& fx, double& fy, double fz, double muscale, double step) {
     /*
      The Dahl Friction Model elastic tread blocks represented by a single bristle. At tire stand still it acts
      like a spring which enables holding of a vehicle on a slope without creeping (hopefully). Damping terms
      have been added to calm down the oscillations of the pure spring.
-
-     The time step h must be actually the same as for the vehicle system!
 
      This model is experimental and needs some testing.
 
@@ -277,21 +278,42 @@ void ChPac89Tire::CombinedCoulombForces(double& fx, double& fy, double fz, doubl
      circle is used.
      */
     double fc = fz * muscale;
-    double h = this->m_stepsize;
+    if (fc <= 0.0) {
+        m_states.brx = 0.0;
+        m_states.bry = 0.0;
+        fx = 0.0;
+        fy = 0.0;
+        return;
+    }
+
+    if (step > 0.0) {
+        double max_step = (m_stepsize > 0.0) ? m_stepsize : step;
+        double t = 0.0;
+        while (t < step) {
+            double h = std::min(max_step, step - t);
+            if (h <= 1e-12 * step)
+                break;
+
+            // Calculate the new ODE states (implicit Euler)
+            m_states.brx = (fc * m_states.brx + fc * h * m_states.vsx) / (fc + h * m_PacCoeff.sigma0 * std::abs(m_states.vsx));
+            m_states.bry = (fc * m_states.bry + fc * h * m_states.vsy) / (fc + h * m_PacCoeff.sigma0 * std::abs(m_states.vsy));
+
+            t += h;
+        }
+    }
+
+    ChVector2d F;
     // Longitudinal Friction Force
-    double brx_dot = m_states.vsx - m_PacCoeff.sigma0 * m_states.brx * fabs(m_states.vsx) / fc;  // dz/dt
+    double brx_dot = m_states.vsx - m_PacCoeff.sigma0 * m_states.brx * std::abs(m_states.vsx) / fc;  // dz/dt
     F.x() = -(m_PacCoeff.sigma0 * m_states.brx + m_PacCoeff.sigma1 * brx_dot);
     // Lateral Friction Force
-    double bry_dot = m_states.vsy - m_PacCoeff.sigma0 * m_states.bry * fabs(m_states.vsy) / fc;  // dz/dt
+    double bry_dot = m_states.vsy - m_PacCoeff.sigma0 * m_states.bry * std::abs(m_states.vsy) / fc;  // dz/dt
     F.y() = -(m_PacCoeff.sigma0 * m_states.bry + m_PacCoeff.sigma1 * bry_dot);
-    // Calculate the new ODE states (implicit Euler)
-    m_states.brx = (fc * m_states.brx + fc * h * m_states.vsx) / (fc + h * m_PacCoeff.sigma0 * fabs(m_states.vsx));
-    m_states.bry = (fc * m_states.bry + fc * h * m_states.vsy) / (fc + h * m_PacCoeff.sigma0 * fabs(m_states.vsy));
 
     // combine forces (friction circle)
-    if (F.Length() > fz * muscale) {
+    if (F.Length() > fc) {
         F.Normalize();
-        F *= fz * muscale;
+        F *= fc;
     }
     fx = F.x();
     fy = F.y();

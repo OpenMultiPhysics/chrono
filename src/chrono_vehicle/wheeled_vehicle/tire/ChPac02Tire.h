@@ -100,6 +100,7 @@ class CH_VEHICLE_API ChPac02Tire : public ChForceElementTire {
     double CalcSigmaK(double Fz);  // relaxation length longitudinal
     double CalcSigmaA(double Fz);  // relaxation length lateral
     void CombinedCoulombForces(double& fx, double& fy, double fz);
+    void CombinedCoulombForces(double& fx, double& fy, double fz, double step);
 
     // TIR file (ADAMS compatible) loader routines
     void SetMFParamsByFile(const std::string& tirFileName);

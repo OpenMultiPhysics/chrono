@@ -249,6 +249,7 @@ class CH_VEHICLE_API ChTMeasyTire : public ChForceElementTire {
     }
 
     void CombinedCoulombForces(double& fx, double& fy, double fz, double muscale);
+    void CombinedCoulombForces(double& fx, double& fy, double fz, double muscale, double step);
     void tmxy_combined(double& f, double& fos, double s, double df0, double sm, double fm, double ss, double fs);
     double AlignmentTorque(double fy);
 

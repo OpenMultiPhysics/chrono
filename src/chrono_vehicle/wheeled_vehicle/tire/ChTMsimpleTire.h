@@ -247,6 +247,7 @@ class CH_VEHICLE_API ChTMsimpleTire : public ChForceElementTire {
 
     void TMcombinedForces(double& fx, double& fy, double sx, double sy, double fz, double muscale);
     void CombinedCoulombForces(double& fx, double& fy, double fz, double muscale);
+    void CombinedCoulombForces(double& fx, double& fy, double fz, double muscale, double step);
 
     struct TireStates {
         double sx;               // Contact Path - Longitudinal Slip State (Kappa)

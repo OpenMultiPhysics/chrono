@@ -209,7 +209,7 @@ void ChTMeasyTire::Advance(double step) {
     double Fx = 0, Fy = 0;
     double Fx0, Fy0;
 
-    CombinedCoulombForces(Fx0, Fy0, Fz, m_states.muscale);
+    CombinedCoulombForces(Fx0, Fy0, Fz, m_states.muscale, step);
 
     double frblend = ChFunctionSineStep::Eval(m_data.vel.x(), m_frblend_begin, 0.0, m_frblend_end, 1.0);
 
@@ -276,13 +276,14 @@ void ChTMeasyTire::Advance(double step) {
 }
 
 void ChTMeasyTire::CombinedCoulombForces(double& fx, double& fy, double fz, double muscale) {
-    ChVector2d F;
+    CombinedCoulombForces(fx, fy, fz, muscale, m_stepsize);
+}
+
+void ChTMeasyTire::CombinedCoulombForces(double& fx, double& fy, double fz, double muscale, double step) {
     /*
      The Dahl Friction Model elastic tread blocks represented by a single bristle. At tire stand still it acts
      like a spring which enables holding of a vehicle on a slope without creeping (hopefully). Damping terms
      have been added to calm down the oscillations of the pure spring.
-
-     The time step h must be actually the same as for the vehicle system!
 
      This model is experimental and needs some testing.
 
@@ -300,35 +301,54 @@ void ChTMeasyTire::CombinedCoulombForces(double& fx, double& fy, double fz, doub
      circle is used.
      */
     double fc = fz * muscale;
-    double h = this->m_stepsize;
-    // Longitudinal Friction Force
-    double brx_dot = m_states.vsx - m_par.sigma0 * m_states.brx * fabs(m_states.vsx) / fc;  // dz/dt
-    F.x() = -(m_par.sigma0 * m_states.brx + m_par.sigma1 * brx_dot);
-    // Lateral Friction Force
-    double bry_dot = m_states.vsy - m_par.sigma0 * m_states.bry * fabs(m_states.vsy) / fc;  // dz/dt
-    F.y() = -(m_par.sigma0 * m_states.bry + m_par.sigma1 * bry_dot);
-    if (m_use_bdf1) {
-        // Calculate the new ODE states (Backward Euler / BDF1 / Gear1)
-        // implicit, A-stable
-        // Integration error ~ h
-        m_states.brx = (fc * m_states.brx + fc * h * m_states.vsx) / (fc + h * m_par.sigma0 * fabs(m_states.vsx));
-        m_states.bry = (fc * m_states.bry + fc * h * m_states.vsy) / (fc + h * m_par.sigma0 * fabs(m_states.vsy));
-    } else {
-        // Calculate the new ODE states (Trapezoidal Rule)
-        // implicit, A-stable
-        // Integration error ~ h^2
-        m_states.brx = (2.0 * m_states.brx * fc + 2.0 * fc * h * m_states.vsx -
-                        m_states.brx * h * m_par.sigma0 * std::abs(m_states.vsx)) /
-                       (2.0 * fc + h * m_par.sigma0 * std::abs(m_states.vsx));
-        m_states.bry = (2.0 * m_states.bry * fc + 2.0 * fc * h * m_states.vsy -
-                        m_states.bry * h * m_par.sigma0 * std::abs(m_states.vsy)) /
-                       (2.0 * fc + h * m_par.sigma0 * std::abs(m_states.vsy));
+    if (fc <= 0.0) {
+        m_states.brx = 0.0;
+        m_states.bry = 0.0;
+        fx = 0.0;
+        fy = 0.0;
+        return;
     }
 
+    if (step > 0.0) {
+        double max_step = (m_stepsize > 0.0) ? m_stepsize : step;
+        double t = 0.0;
+        while (t < step) {
+            double h = std::min(max_step, step - t);
+            if (h <= 1e-12 * step)
+                break;
+
+            if (m_use_bdf1) {
+                // Calculate the new ODE states (Backward Euler / BDF1 / Gear1)
+                // implicit, A-stable
+                // Integration error ~ h
+                m_states.brx = (fc * m_states.brx + fc * h * m_states.vsx) / (fc + h * m_par.sigma0 * std::abs(m_states.vsx));
+                m_states.bry = (fc * m_states.bry + fc * h * m_states.vsy) / (fc + h * m_par.sigma0 * std::abs(m_states.vsy));
+            } else {
+                // Calculate the new ODE states (Trapezoidal Rule)
+                // implicit, A-stable
+                // Integration error ~ h^2
+                m_states.brx = (2.0 * m_states.brx * fc + 2.0 * fc * h * m_states.vsx - m_states.brx * h * m_par.sigma0 * std::abs(m_states.vsx)) /
+                               (2.0 * fc + h * m_par.sigma0 * std::abs(m_states.vsx));
+                m_states.bry = (2.0 * m_states.bry * fc + 2.0 * fc * h * m_states.vsy - m_states.bry * h * m_par.sigma0 * std::abs(m_states.vsy)) /
+                               (2.0 * fc + h * m_par.sigma0 * std::abs(m_states.vsy));
+            }
+
+            t += h;
+        }
+    }
+
+    ChVector2d F;
+    // Longitudinal Friction Force
+    double brx_dot = m_states.vsx - m_par.sigma0 * m_states.brx * std::abs(m_states.vsx) / fc;  // dz/dt
+    F.x() = -(m_par.sigma0 * m_states.brx + m_par.sigma1 * brx_dot);
+    // Lateral Friction Force
+    double bry_dot = m_states.vsy - m_par.sigma0 * m_states.bry * std::abs(m_states.vsy) / fc;  // dz/dt
+    F.y() = -(m_par.sigma0 * m_states.bry + m_par.sigma1 * bry_dot);
+
     // combine forces (friction circle)
-    if (F.Length() > fz * muscale) {
+    if (F.Length() > fc) {
         F.Normalize();
-        F *= fz * muscale;
+        F *= fc;
     }
     fx = F.x();
     fy = F.y();
