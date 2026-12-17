@@ -94,6 +94,7 @@ void ChTimestepperImplicit::SaveInternalState(ChCheckpointWriter& writer) const 
     writer.Write(h);
     writer.Write(num_successful_steps);
     writer.Write(a_vel);
+    writer.Write(T);
 }
 
 void ChTimestepperImplicit::LoadInternalState(ChCheckpointReader& reader) {
@@ -105,6 +106,8 @@ void ChTimestepperImplicit::LoadInternalState(ChCheckpointReader& reader) {
         reader.Read(a_vel);
     else
         a_vel.resize(0);
+    if (!reader.IsAtEnd())
+        reader.Read(T);
 }
 
 void ChTimestepperImplicit::Advance(double dt) {
@@ -167,6 +170,7 @@ void ChTimestepperImplicit::OnAdvance(double dt) {
     // If we had a streak of successful steps, consider a stepsize increase.
     // Note that we never attempt a step larger than the specified dt value.
     // If step size control is disabled, always use h = dt.
+    const double h_prev = h;
     if (!step_control) {
         h = dt;
         num_successful_steps = 0;
@@ -177,17 +181,43 @@ void ChTimestepperImplicit::OnAdvance(double dt) {
             num_successful_steps = 0;
             if (verbose)
                 cout << "  Increase stepsize to " << h << endl;
+        } else if (dt < h) {
+            h = dt;
         }
     } else {
         h = std::min(h, dt);
     }
 
+    auto step_size_changed = [](double h1, double h2) { return std::abs(h1 - h2) > 1e-12 * std::max(std::abs(h1), std::abs(h2)); };
+
+    // Changing the step size invalidates the cached Newton matrix (which scales dF/dv and dF/dx by powers of h).
+    if (step_size_changed(h, h_prev) && jacobian_update_method != JacobianUpdate::NEVER)
+        call_setup = true;
+
+    double h_adapt = h;
     bool force_full_newton = false;
     bool solve_failed = false;
     bool solve_used_setup = false;
 
     // Loop until reaching final time
     while (true) {
+        if (step_control) {
+            const double h_rem = tfinal - T;
+            const double eps_snap = std::min(h_min, 1e-6);
+            double h_target = h_adapt;
+            if (h_rem <= h_adapt) {
+                if (h_adapt - h_rem >= eps_snap || h_adapt - h_rem > 64.0 * std::numeric_limits<double>::epsilon() * std::max(std::abs(tfinal), h_adapt))
+                    h_target = h_rem;
+            } else if (h_rem < 1.5 * h_adapt && 0.5 * h_rem >= h_min && h_rem - h_adapt > eps_snap) {
+                h_target = 0.5 * h_rem;
+            }
+            if (h_target != h) {
+                if (step_size_changed(h_target, h) && jacobian_update_method != JacobianUpdate::NEVER)
+                    call_setup = true;
+                h = h_target;
+            }
+        }
+
         // With a Jacobian update at every step (or iteration), set up the matrix already for the prediction of the new
         // state, so that no factorization of an earlier step (possibly of a different problem structure, if the system
         // was changed without being flagged as modified) is used. The first Newton iteration then reuses it.
@@ -334,6 +364,7 @@ void ChTimestepperImplicit::OnAdvance(double dt) {
 
             // decrease stepsize
             h *= step_decrease_factor;
+            h_adapt = h;
 
             // re-attempt step with smaller step-size
             if (verbose) {
@@ -401,6 +432,14 @@ void ChTimestepperImplicit::OnAdvance(double dt) {
     // unless a linear solver failure left a setup pending for the next step.
     if (!(solve_failed && (jacobian_update_method != JacobianUpdate::NEVER || solve_used_setup)))
         call_setup = false;
+
+    // Restore the adaptive step size if the final substep was clamped/split to land on tfinal, and mark the Jacobian
+    // stale for the next Advance() call if the step size changes back.
+    if (h != h_adapt) {
+        if (step_size_changed(h_adapt, h) && jacobian_update_method != JacobianUpdate::NEVER)
+            call_setup = true;
+        h = h_adapt;
+    }
 }
 
 // Check convergence of Newton process.
@@ -1419,22 +1458,46 @@ void ChTimestepperNewmark::SetGammaBeta(double gamma_val, double beta_val) {
 }
 
 void ChTimestepperNewmark::OnAdvance(double dt) {
+    const unsigned int np = integrable->GetNumCoordsPosLevel();
+    const unsigned int nv = integrable->GetNumCoordsVelLevel();
+    const unsigned int nc = integrable->GetNumConstraints();
+    const bool have_prior_step = (Xnew.size() == static_cast<Eigen::Index>(np) && Anew.size() == static_cast<Eigen::Index>(nv));
+    const double T_prev = T;
+
     // setup main vectors
     integrable->StateSetup(X, V, A);
 
     // setup auxiliary vectors
-    Ds.setZero(integrable->GetNumCoordsVelLevel(), GetIntegrable());
-    Dl.setZero(integrable->GetNumConstraints());
-    Xnew.setZero(integrable->GetNumCoordsPosLevel(), integrable);
-    Vnew.setZero(integrable->GetNumCoordsVelLevel(), integrable);
-    Anew.setZero(integrable->GetNumCoordsVelLevel(), integrable);
-    R.setZero(integrable->GetNumCoordsVelLevel());
-    Rold.setZero(integrable->GetNumCoordsVelLevel());
-    Qc.setZero(integrable->GetNumConstraints());
-    L.setZero(integrable->GetNumConstraints());
+    Ds.setZero(nv, GetIntegrable());
+    Dl.setZero(nc);
+    Xnew.setZero(np, integrable);
+    Vnew.setZero(nv, integrable);
+    Anew.setZero(nv, integrable);
+    R.setZero(nv);
+    Rold.setZero(nv);
+    Qc.setZero(nc);
+    L.setZero(nc);
 
     integrable->StateGather(X, V, T);  // state <- system
     integrable->StateGatherAcceleration(A);
+
+    // Newmark uses the step-start acceleration A in the kinematic relations and velocity prediction. When no prior
+    // acceleration history is present (first step, DOF-count change, or external time reset, excluding
+    // checkpoint/archive restarts which restore a_vel along with A), solve for consistent initial accelerations from
+    // M*a = F(x,v,T) + Cq'*l, Cq*a + b = 0.
+    const bool have_acc_history = (a_vel.size() == static_cast<Eigen::Index>(nv)) && (!have_prior_step || T == T_prev);
+    if (nv > 0 && !have_acc_history) {
+        a_vel.resize(0);
+        ChStateDelta A_init(nv, integrable);
+        A_init.setZero(nv, integrable);
+        ChVectorDynamic<> L_init(nc);
+        L_init.setZero(nc);
+        if (integrable->StateSolveA(A_init, L_init, X, V, T, 0.0, true, UpdateFlags::UPDATE_ALL_NO_VISUAL) && A_init.allFinite() && L_init.allFinite()) {
+            A = A_init;
+            integrable->StateScatterAcceleration(A);
+            call_analyze = false;
+        }
+    }
 
     // Predict v_new with a linearized step as warm start. With v0 = v_old + dt*(1-gamma)*a_old, the new state is
     // v_new = v0 + dt*gamma*a_new and x_new = x0 + dt*beta/gamma*v_new, x0 = x_old + dt*v_old + dt^2*(0.5-beta)*a_old -

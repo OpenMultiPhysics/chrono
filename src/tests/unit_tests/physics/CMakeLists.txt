@@ -52,6 +52,8 @@ SET(TESTS
     utest_CH_euler_implicit_jacobian
     utest_CH_hht_modified_newton_divergence
     utest_CH_hht_initial_acceleration_order
+    utest_CH_newmark_initial_acceleration
+    utest_CH_implicit_step_control
     utest_CH_schur_mass_factor
 )
 

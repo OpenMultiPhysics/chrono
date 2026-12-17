@@ -27,6 +27,7 @@
 #include <cmath>
 #include <vector>
 
+#include "chrono/input_output/ChCheckpointBlock.h"
 #include "chrono/functions/ChFunctionRamp.h"
 #include "chrono/physics/ChBody.h"
 #include "chrono/physics/ChLinkLock.h"
@@ -436,4 +437,90 @@ TEST(ChTimestepperHHTInitialAcceleration, ramp_speed_motor_initial_acceleration_
         EXPECT_NEAR(trq_end, Izz * k_acc, 1e-5);
     }
     AssertSecondOrder("ramp speed motor", errs);
+}
+
+TEST(ChTimestepperHHTInitialAcceleration, checkpoint_rollback_preserves_time_and_history) {
+    const double dt = 5e-3;
+    auto build_osc = [](std::shared_ptr<ChBody>& body_out, std::shared_ptr<ChTimestepperHHT>& hht_out) {
+        auto sys = chrono_types::make_unique<ChSystemSMC>();
+        sys->SetGravitationalAcceleration(VNULL);
+        sys->SetSolver(chrono_types::make_shared<ChSolverSparseQR>());
+
+        hht_out = chrono_types::make_shared<ChTimestepperHHT>(sys.get());
+        hht_out->SetAlpha(-0.2);
+        hht_out->SetStepControl(false);
+        hht_out->SetRelTolerance(1e-10);
+        hht_out->SetAbsTolerances(1e-12);
+        hht_out->SetMaxIters(20);
+        sys->SetTimestepper(hht_out);
+
+        auto ground = chrono_types::make_shared<ChBody>();
+        ground->SetFixed(true);
+        sys->AddBody(ground);
+
+        body_out = chrono_types::make_shared<ChBody>();
+        body_out->SetMass(1.0);
+        body_out->SetInertiaXX(ChVector3d(1.0, 1.0, 1.0));
+        body_out->SetPos(ChVector3d(0.6, 0.0, 0.0));
+        body_out->AddAccumulator();
+        sys->AddBody(body_out);
+
+        auto spring = chrono_types::make_shared<ChLinkTSDA>();
+        spring->Initialize(ground, body_out, false, VNULL, ChVector3d(0.6, 0.0, 0.0));
+        spring->SetRestLength(0.5);
+        spring->SetSpringCoefficient(100.0);
+        sys->AddLink(spring);
+        return sys;
+    };
+
+    std::shared_ptr<ChBody> b_ref, b_chk;
+    std::shared_ptr<ChTimestepperHHT> h_ref, h_chk;
+    auto sys_ref = build_osc(b_ref, h_ref);
+    auto sys_chk = build_osc(b_chk, h_chk);
+
+    // Advance both systems to t = 2*dt, then apply an external trial load on step 3.
+    for (int k = 0; k < 2; ++k) {
+        sys_ref->DoStepDynamics(dt);
+        sys_chk->DoStepDynamics(dt);
+    }
+
+    // Reference system: apply external force F_final = 2.5 N directly for step 3.
+    b_ref->EmptyAccumulator(0);
+    b_ref->AccumulateForce(0, ChVector3d(2.5, 0.0, 0.0), b_ref->GetPos(), false);
+    sys_ref->DoStepDynamics(dt);
+
+    // Rollback system: save state at t = 2*dt, run a trial step with a different load (10 N),
+    // restore the checkpoint, apply the final load (2.5 N), and step again.
+    ChState x_save;
+    ChStateDelta v_save;
+    ChStateDelta a_save;
+    double t_save = 0.0;
+    ChVectorDynamic<> l_save;
+    ChCheckpointWriter ts_writer;
+    sys_chk->StateSetup(x_save, v_save, a_save);
+    sys_chk->StateGather(x_save, v_save, t_save);
+    sys_chk->StateGatherAcceleration(a_save);
+    sys_chk->StateGatherReactions(l_save);
+    h_chk->SaveInternalState(ts_writer);
+
+    b_chk->EmptyAccumulator(0);
+    b_chk->AccumulateForce(0, ChVector3d(10.0, 0.0, 0.0), b_chk->GetPos(), false);
+    sys_chk->DoStepDynamics(dt);
+
+    // Restore state and timestepper internal state (including T = t_save).
+    sys_chk->StateScatter(x_save, v_save, t_save, UpdateFlags::UPDATE_ALL_NO_VISUAL);
+    sys_chk->StateScatterAcceleration(a_save);
+    sys_chk->StateScatterReactions(l_save);
+    ChCheckpointReader ts_reader(ts_writer.GetEntries());
+    h_chk->LoadInternalState(ts_reader);
+    ts_reader.CheckAtEnd();
+    EXPECT_DOUBLE_EQ(h_chk->GetTime(), t_save);
+
+    b_chk->EmptyAccumulator(0);
+    b_chk->AccumulateForce(0, ChVector3d(2.5, 0.0, 0.0), b_chk->GetPos(), false);
+    sys_chk->DoStepDynamics(dt);
+
+    EXPECT_NEAR(b_chk->GetPos().x(), b_ref->GetPos().x(), 1e-13);
+    EXPECT_NEAR(b_chk->GetPosDt().x(), b_ref->GetPosDt().x(), 1e-12);
+    EXPECT_NEAR(b_chk->GetPosDt2().x(), b_ref->GetPosDt2().x(), 1e-10);
 }
