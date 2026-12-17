@@ -132,6 +132,7 @@ void ChStaticNonLinearAnalysis::StaticAnalysis() {
     //      [ - dF/dx    Cq' ] [ Dx  ] = [ f + Cq*L ]
     //      [ Cq         0   ] [-Dl  ] = [-C ]
 
+    bool diverged = false;
     for (int i = 0; i < m_maxiters; ++i) {
         integrable->StateScatter(X, V, T, UpdateFlags::UPDATE_ALL_NO_VISUAL);  // state -> system
         R.setZero();
@@ -143,11 +144,14 @@ void ChStaticNonLinearAnalysis::StaticAnalysis() {
         // integrable->LoadConstraint_Ct(Qc, 1.0, 0.0); // do not consider the rheonomic excitation because it constrains the
         // DOFs
 
-        if (!m_use_correction_test) {
-            // Evaluate residual norms
-            double R_norm = R.lpNorm<Eigen::Infinity>();
-            double Qc_norm = Qc.lpNorm<Eigen::Infinity>();
+        const double R_norm = R.size() > 0 ? R.lpNorm<Eigen::Infinity>() : 0.0;
+        const double Qc_norm = Qc.size() > 0 ? Qc.lpNorm<Eigen::Infinity>() : 0.0;
+        if (!std::isfinite(R_norm) || !std::isfinite(Qc_norm)) {
+            diverged = true;
+            break;
+        }
 
+        if (!m_use_correction_test) {
             if (m_verbose) {
                 std::cout << "--- Nonlinear statics iteration " << i << "  |R|_inf = " << R_norm
                           << "  |Qc|_inf = " << Qc_norm << std::endl;
@@ -163,6 +167,8 @@ void ChStaticNonLinearAnalysis::StaticAnalysis() {
         }
 
         // Solve linear system for correction
+        Dx.setZero(integrable->GetNumCoordsVelLevel(), integrable);
+        Dl.setZero();
         integrable->StateSolveCorrection(       //
             Dx, Dl, R, Qc,                      //
             0,                                  // factor for  M
@@ -174,6 +180,17 @@ void ChStaticNonLinearAnalysis::StaticAnalysis() {
             true,                               // call the solver's Setup function
             true                                // call the solver's Setup analyze phase
         );
+
+        if (!Dx.allFinite() || !Dl.allFinite()) {
+            diverged = true;
+            break;
+        }
+        const double dx_inf = Dx.size() > 0 ? Dx.lpNorm<Eigen::Infinity>() : 0.0;
+        const double dl_inf = Dl.size() > 0 ? Dl.lpNorm<Eigen::Infinity>() : 0.0;
+        if (dx_inf == 0.0 && dl_inf == 0.0 && (R_norm >= m_abstol || Qc_norm >= m_abstol)) {
+            diverged = true;
+            break;
+        }
 
         Xnew = X + Dx;
         L += Dl;
@@ -193,8 +210,6 @@ void ChStaticNonLinearAnalysis::StaticAnalysis() {
             // Stopping test
             if (Dx_norm < 1) {
                 if (m_verbose) {
-                    double R_norm = R.lpNorm<Eigen::Infinity>();
-                    double Qc_norm = Qc.lpNorm<Eigen::Infinity>();
                     std::cout << "+++ Newton procedure converged in " << i + 1 << " iterations." << std::endl;
                     std::cout << "    |R|_inf = " << R_norm << "  |Qc|_inf = " << Qc_norm << std::endl << std::endl;
                 }
@@ -211,9 +226,11 @@ void ChStaticNonLinearAnalysis::StaticAnalysis() {
         integrable->StateScatterReactions(L);                                  // -> system auxiliary data
     }
 
-    integrable->StateScatter(X, V, T, UpdateFlags::UPDATE_ALL);  // state -> system
-    integrable->StateScatterReactions(L);                        // -> system auxiliary data
-    integrable->StateOnEndStep(T);                               // finalize step, ex. for plasticity etc.
+    if (!diverged && X.allFinite()) {
+        integrable->StateScatter(X, V, T, UpdateFlags::UPDATE_ALL);  // state -> system
+        integrable->StateScatterReactions(L);                        // -> system auxiliary data
+        integrable->StateOnEndStep(T);                               // finalize step, ex. for plasticity etc.
+    }
 }
 
 void ChStaticNonLinearAnalysis::SetCorrectionTolerance(double reltol, double abstol) {
@@ -643,6 +660,7 @@ void ChStaticNonLinearAnalysisIncremental::StaticAnalysis() {
         double step_factor =
             m_newton_damping_factor;  // factor for NR step advancement (line search). When 1.0, original NR.
         double R_norm_old = 0;
+        bool inc_diverged = false;
 
         for (int i = 0; i < max_newton_iters; ++i) {
             integrable->StateScatter(X, V, T, UpdateFlags::UPDATE_ALL_NO_VISUAL);  // state -> system
@@ -653,8 +671,12 @@ void ChStaticNonLinearAnalysisIncremental::StaticAnalysis() {
             integrable->LoadConstraint_C(Qc, 1.0, 0.0); // put the C term in RHS
 
             // Evaluate residual norms
-            double R_norm = R.lpNorm<Eigen::Infinity>();
-            double Qc_norm = Qc.lpNorm<Eigen::Infinity>();
+            double R_norm = R.size() > 0 ? R.lpNorm<Eigen::Infinity>() : 0.0;
+            double Qc_norm = Qc.size() > 0 ? Qc.lpNorm<Eigen::Infinity>() : 0.0;
+            if (!std::isfinite(R_norm) || !std::isfinite(Qc_norm)) {
+                inc_diverged = true;
+                break;
+            }
 
             if (m_verbose) {
                 std::cout << "---   inner Newton iteration " << i << ",  |R|_inf = " << R_norm
@@ -701,6 +723,8 @@ void ChStaticNonLinearAnalysisIncremental::StaticAnalysis() {
             }
 
             // Solve linear system for correction
+            Dx.setZero(integrable->GetNumCoordsVelLevel(), integrable);
+            Dl.setZero();
             integrable->StateSolveCorrection(       //
                 Dx, Dl, R, Qc,                      //
                 0,                                  // factor for  M
@@ -712,6 +736,17 @@ void ChStaticNonLinearAnalysisIncremental::StaticAnalysis() {
                 true,                               // call the solver's Setup function
                 true                                // call the solver's Setup analyze phase
             );
+
+            if (!Dx.allFinite() || !Dl.allFinite()) {
+                inc_diverged = true;
+                break;
+            }
+            const double dx_inf = Dx.size() > 0 ? Dx.lpNorm<Eigen::Infinity>() : 0.0;
+            const double dl_inf = Dl.size() > 0 ? Dl.lpNorm<Eigen::Infinity>() : 0.0;
+            if (dx_inf == 0.0 && dl_inf == 0.0 && (R_norm >= m_abstol || Qc_norm >= m_abstol)) {
+                inc_diverged = true;
+                break;
+            }
 
             // Increment state (and constraint reactions)
             Xnew = X + (Dx * step_factor);
@@ -745,6 +780,9 @@ void ChStaticNonLinearAnalysisIncremental::StaticAnalysis() {
             X = Xnew;
 
         }  // end inner loop for Newton iteration
+
+        if (inc_diverged || !X.allFinite())
+            break;
 
         integrable->StateScatter(X, V, T, UpdateFlags::UPDATE_ALL);  // state -> system
         integrable->StateScatterReactions(L);                        // -> system auxiliary data
