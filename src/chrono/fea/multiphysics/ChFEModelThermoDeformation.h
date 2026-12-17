@@ -15,11 +15,15 @@
 #ifndef CHFEMODELTHERMODEFORMATION_H
 #define CHFEMODELTHERMODEFORMATION_H
 
+#include <cmath>
+#include <stdexcept>
+
 #include "chrono/fea/multiphysics/ChFEModel.h"
 #include "chrono/fea/multiphysics/ChFEModelDeformation.h"
 #include "chrono/fea/multiphysics/ChMaterial3DThermalStress.h"
 #include "chrono/fea/multiphysics/ChMaterial3DThermalLinear.h"
 #include "chrono/fea/multiphysics/ChMaterial3DStressStVenant.h"
+#include "chrono/fea/multiphysics/ChMaterial3DStressPlasticJ2.h"
 #include "chrono/fea/multiphysics/ChVisualDataExtractor.h"
 #include "chrono/fea/ChLoaderGravity.h"
 #include "chrono/fea/multiphysics/ChFieldElementLoadableVolume.h"
@@ -42,7 +46,11 @@ public:
     ChMatrix33d F_m;    /// mechanical deformation gradient tensor
     ChVector3d  q_flux; /// heat flux
     ChStressTensor<> S_pk2; /// stress as 2nd Piola-Kirchhoff stress tensor in Voigt notation
-    
+    double T = 0.0;         ///< temperature at material point
+    double q_p = 0.0;       ///< plastic dissipation volumetric heat rate (trial), in W/m^3
+    double q_p_committed = 0.0;  ///< plastic dissipation volumetric heat rate committed at the last step end, in W/m^3
+    bool has_state = false;      ///< true if F_m and T match the last evaluation in this step
+
     // by the way this could have been also: 
     // ChFieldDataAuxiliaryThermal aux_thermal;      // with "q_flux"
     // ChFieldDataAuxiliaryDeformation aux_deform;   // with "F" that is F_m in our case
@@ -88,6 +96,23 @@ public:
     /// Thermal properties of this model (conductivity, 
     /// heat capacity constants etc.) 
     std::shared_ptr<ChMaterial3DThermalStress> material_thermalstress;
+
+    virtual bool InitialDataSetup() override {
+        if (!this->Base::InitialDataSetup())
+            return false;
+        m_last_committed_time = this->GetChTime();
+        return true;
+    }
+
+    virtual void Setup() override {
+        this->Base::Setup();
+        m_last_committed_time = this->GetSystem() ? this->GetSystem()->GetChTime() : this->GetChTime();
+    }
+
+    virtual void IntStateOnEndStep(double T) override {
+        this->Base::IntStateOnEndStep(T);
+        m_last_committed_time = T;
+    }
 
     // INTERFACES
 
@@ -160,11 +185,13 @@ public:
 
         // Compute  2nd Piola-Kirchhoff tensor in Voigt notation using the constitutive relation of material
         ChStressTensor<> S_stress;
-        material_thermalstress->material_stress->ComputeStress(S_stress,
-            F_m,
-            a_l,
-            data.matpoints_data.size() ? data.matpoints_data[i_point].get() : nullptr,
-            &data.element_data);
+        ChFieldData* mp_data = data.matpoints_data.size() ? data.matpoints_data[i_point].get() : nullptr;
+        auto j2_mat = dynamic_cast<ChMaterial3DStressPlasticJ2*>(material_thermalstress->material_stress.get());
+        if (j2_mat) {
+            j2_mat->ComputeStress(S_stress, F_m, T, mp_data, &data.element_data);
+        } else {
+            material_thermalstress->material_stress->ComputeStress(S_stress, F_m, a_l, mp_data, &data.element_data);
+        }
 
         // To the discrete coordinates (elastic part):
         // The strain energy per unit reference volume is J_t * psi(E_m), where J_t = alpha_t^3 is the volume ratio of the
@@ -187,16 +214,28 @@ public:
         // Heat flux. 
         // (For a linearixed thermal material, this is q_flux = - [k] * T_grad; with [k] conductivity matrix.)
         ChVector3d q_flux;
-        this->material_thermalstress->material_thermal->ComputeHeatFlux(q_flux,
-            T_grad, T,
-            data.matpoints_data.size() ? data.matpoints_data[i_point].get() : nullptr,
-            &data.element_data);
+        this->material_thermalstress->material_thermal->ComputeHeatFlux(q_flux, T_grad, T, mp_data, &data.element_data);
 
         // To the discrete coordinates  (thermal part): 
 
         //   Fi += dNdX' * q_flux * s
         Fi.segment(0, n_ele_coords_thermal) += dNdX.transpose() * q_flux.eigen() * s;   // += dNdX' * q_flux * s
 
+        // Taylor-Quinney plastic dissipation heating: q_p = beta * J_t * dw_p / dt (zero overhead when beta == 0)
+        double q_p = 0.0;
+        if (m_taylor_quinney > 0.0 && j2_mat) {
+            const double dt = this->GetChTime() - m_last_committed_time;
+            if (dt > 0.0) {
+                if (auto* j2_data = dynamic_cast<ChFieldDataPlasticJ2*>(mp_data)) {
+                    q_p = m_taylor_quinney * (alpha_t * alpha_t * alpha_t) * j2_data->dw_p_trial / dt;
+                }
+            } else {
+                q_p = data.matpoints_data_aux[i_point].q_p_committed;
+            }
+            if (q_p != 0.0) {
+                Fi.segment(0, n_ele_coords_thermal) += N.transpose() * (q_p * s);
+            }
+        }
 
         // ----------------------------------
 
@@ -207,6 +246,9 @@ public:
         data.matpoints_data_aux[i_point].F_t_inv = F_t_inv;
         data.matpoints_data_aux[i_point].q_flux = q_flux;
         data.matpoints_data_aux[i_point].S_pk2 = alpha_t * S_stress;
+        data.matpoints_data_aux[i_point].T = T;
+        data.matpoints_data_aux[i_point].q_p = q_p;
+        data.matpoints_data_aux[i_point].has_state = true;
     }
 
     /// Sets matrix H = Mfactor*M + Rfactor*dFi/dv + Kfactor*dFi/dx, as scaled sum of the tangent matrices M,R,K,:
@@ -294,57 +336,88 @@ public:
             ChMatrix66<double> C;
             ChMatrix66<double> D;
             ChMatrix66<double>* a_D = nullptr;
+            ChStressTensor<> S_stress;
+            ChStressTensor<> dS_dT;
+            ChStressTensor<> ddw_p_dE;
+            double ddw_p_dT = 0.0;
+            double dw_p = 0.0;
 
-            if (material_thermalstress->material_stress->IsSpatialVelocityGradientNeeded()) {
-                ChMatrixDynamic<> dot_x_hh(3, melement->GetNumNodes());
-                this->GetFieldPackedStateBlockDt(melement, data, dot_x_hh, i_field_displ);  // dot_x_hh = [v1 | v2 | v3 | v4..]
-                l = dot_x_hh * dNde.transpose() * J_x.inverse();
-                a_l = &l;
+            ChFieldData* mp_data = data.matpoints_data.size() ? data.matpoints_data[i_point].get() : nullptr;
+            auto j2_mat = dynamic_cast<ChMaterial3DStressPlasticJ2*>(this->material_thermalstress->material_stress.get());
+            const double dt = this->GetChTime() - m_last_committed_time;
+            const bool compute_tq = (m_taylor_quinney > 0.0 && j2_mat != nullptr && dt > 0.0);
+
+            if (j2_mat) {
+                j2_mat->ComputeThermoMechanicalResponse(F_m, T, mp_data, S_stress, &C, Rpfactor ? &dS_dT : nullptr, compute_tq ? &ddw_p_dE : nullptr,
+                                                        (compute_tq && Rpfactor) ? &ddw_p_dT : nullptr);
+                if (compute_tq) {
+                    if (auto* j2_data = dynamic_cast<ChFieldDataPlasticJ2*>(mp_data))
+                        dw_p = j2_data->dw_p_trial;
+                }
+                data.matpoints_data_aux[i_point].F = F;
+                data.matpoints_data_aux[i_point].F_m = F_m;
+                data.matpoints_data_aux[i_point].F_t_inv = F_t_inv;
+                data.matpoints_data_aux[i_point].S_pk2 = alpha_t * S_stress;
+                data.matpoints_data_aux[i_point].T = T;
+                data.matpoints_data_aux[i_point].has_state = true;
+            } else {
+                if (material_thermalstress->material_stress->IsSpatialVelocityGradientNeeded()) {
+                    ChMatrixDynamic<> dot_x_hh(3, melement->GetNumNodes());
+                    this->GetFieldPackedStateBlockDt(melement, data, dot_x_hh, i_field_displ);  // dot_x_hh = [v1 | v2 | v3 | v4..]
+                    l = dot_x_hh * dNde.transpose() * J_x.inverse();
+                    a_l = &l;
+                }
+                if (Rpfactor)
+                    a_D = &D;
+
+                // Compute tangent modulus C (assumed: dS=[C]dE with P  2nd Piola-Kirchhoff, E Green-Lagrange)
+                // and, in case of viscosity etc, also the damping tangent D (assumed: dS=[D]dE_dot)
+                this->material_thermalstress->material_stress->ComputeTangentModulus(C, a_D, F_m, a_l, mp_data, &data.element_data);
+                this->material_thermalstress->material_stress->ComputeStress(S_stress, F_m, a_l, mp_data, &data.element_data);
             }
-            if (Rpfactor)
-                a_D = &D;
-
-            // Compute tangent modulus C (assumed: dS=[C]dE with P  2nd Piola-Kirchhoff, E Green-Lagrange)
-            // and, in case of viscosity etc, also the damping tangent D (assumed: dS=[D]dE_dot)
-            this->material_thermalstress->material_stress->ComputeTangentModulus(C, a_D,
-                F_m,
-                a_l,
-                data.matpoints_data.size() ? data.matpoints_data[i_point].get() : nullptr,
-                &data.element_data);
 
             ChMatrixDynamic<> B(6, n_ele_coords_deform);
             ChFEModelDeformation::ComputeB(B, dNdX, F_m);
 
-            ChStressTensor<> S_stress;
-            this->material_thermalstress->material_stress->ComputeStress(S_stress, F_m, a_l, data.matpoints_data.size() ? data.matpoints_data[i_point].get() : nullptr,
-                                                                         &data.element_data);
+            if (Kpfactor) {
+                // Tangent of Fi = - sum (alpha_t^2 * B(F_m)' * S_m * w * |J|) (see PointComputeInternalLoads). With
+                // dE_m = (1/alpha_t) * B(F_m) * dx and dF_m = (1/alpha_t) * dF:
+                //   K_def-def = sum (alpha_t * (B(F_m)' * C * B(F_m) + K_geo) * w * |J|)
+                // with the geometric stiffness K_geo = (dN_i/dX' * S_m * dN_j/dX) * I for the nodes i, j.
+                H.block(n_ele_coords_thermal, n_ele_coords_thermal, n_ele_coords_deform, n_ele_coords_deform) += (Kpfactor * alpha_t) * (B.transpose() * C * B);
 
-            // Tangent of Fi = - sum (alpha_t^2 * B(F_m)' * S_m * w * |J|) (see PointComputeInternalLoads). With
-            // dE_m = (1/alpha_t) * B(F_m) * dx and dF_m = (1/alpha_t) * dF:
-            //   K_def-def = sum (alpha_t * (B(F_m)' * C * B(F_m) + K_geo) * w * |J|)
-            // with the geometric stiffness K_geo = (dN_i/dX' * S_m * dN_j/dX) * I for the nodes i, j.
-            H.block(n_ele_coords_thermal, n_ele_coords_thermal, n_ele_coords_deform, n_ele_coords_deform) += (Kpfactor * alpha_t) * (B.transpose() * C * B);
+                ChMatrix33d S_m;
+                S_stress.ConvertToMatrix(S_m);
+                ChMatrixDynamic<> G = dNdX.transpose() * S_m * dNdX;
+                for (int i = 0; i < G.rows(); i++)
+                    for (int j = 0; j < G.cols(); j++)
+                        for (int k = 0; k < 3; k++)
+                            H(n_ele_coords_thermal + 3 * i + k, n_ele_coords_thermal + 3 * j + k) += Kpfactor * alpha_t * G(i, j);
 
-            ChMatrix33d S_m;
-            S_stress.ConvertToMatrix(S_m);
-            ChMatrixDynamic<> G = dNdX.transpose() * S_m * dNdX;
-            for (int i = 0; i < G.rows(); i++)
-                for (int j = 0; j < G.cols(); j++)
-                    for (int k = 0; k < 3; k++)
-                        H(n_ele_coords_thermal + 3 * i + k, n_ele_coords_thermal + 3 * j + k) += Kpfactor * alpha_t * G(i, j);
+                if (compute_tq) {
+                    const double tq_x = -Kpfactor * (m_taylor_quinney * alpha_t * alpha_t / dt);
+                    H.block(0, n_ele_coords_thermal, n_ele_coords_thermal, n_ele_coords_deform) += tq_x * N.transpose() * (ddw_p_dE.transpose() * B);
+                }
+            }
 
             if (Rpfactor) {
-                H.block(n_ele_coords_thermal, n_ele_coords_thermal, n_ele_coords_deform, n_ele_coords_deform) += (Rpfactor * alpha_t) * (B.transpose() * D * B);
+                if (!j2_mat)
+                    H.block(n_ele_coords_thermal, n_ele_coords_thermal, n_ele_coords_deform, n_ele_coords_deform) += (Rpfactor * alpha_t) * (B.transpose() * D * B);
 
-                // R_def-therm = -dFi/dT = sum (alpha * alpha_t * B(F_m)' * (S_m - C * C_m) * N * w * |J|), from
-                // dalpha_t/dT = alpha, dB(F_m)/dalpha_t = -B(F_m)/alpha_t and dE_m/dalpha_t = -C_m/alpha_t, with C_m = F_m'*F_m
-                // in Voigt notation with engineering shear components (the dependence of a viscous stress on F_m is not included).
+                // R_def-therm = -dFi/dT = sum (alpha * alpha_t * B(F_m)' * (S_m - C * C_m) * N * w * |J| + alpha_t^2 * B(F_m)' * (dS_m/dT|_Fm) * N * w * |J|)
                 ChMatrix33d C_m = F_m.transpose() * F_m;
                 ChVectorN<double, 6> C_m_voigt;
                 C_m_voigt << C_m(0, 0), C_m(1, 1), C_m(2, 2), 2 * C_m(1, 2), 2 * C_m(0, 2), 2 * C_m(0, 1);
-                ChVectorN<double, 6> dS = S_stress - C * C_m_voigt;
                 double alpha = material_thermalstress->GetThermalExpansionCoefficient(T);
-                H.block(n_ele_coords_thermal, 0, n_ele_coords_deform, n_ele_coords_thermal) += (Rpfactor * alpha * alpha_t) * (B.transpose() * dS) * N;
+                ChVectorN<double, 6> dS = (alpha * alpha_t) * (S_stress - C * C_m_voigt);
+                if (j2_mat)
+                    dS += (alpha_t * alpha_t) * dS_dT;
+                H.block(n_ele_coords_thermal, 0, n_ele_coords_deform, n_ele_coords_thermal) += Rpfactor * (B.transpose() * dS) * N;
+
+                if (compute_tq) {
+                    const double dqp_dT = (m_taylor_quinney / dt) * (alpha_t * alpha_t * alpha * (3.0 * dw_p - ddw_p_dE.dot(C_m_voigt)) + alpha_t * alpha_t * alpha_t * ddw_p_dT);
+                    H.block(0, 0, n_ele_coords_thermal, n_ele_coords_thermal) -= Rpfactor * dqp_dT * (N.transpose() * N);
+                }
             }
         }
 
@@ -414,10 +487,58 @@ public:
         const int i_point, 
         const double time
     ) override {
-        material_thermalstress->material_stress->ComputeUpdateEndStep(
-            data.matpoints_data.size() ? data.matpoints_data[i_point].get() : nullptr,
-            &data.element_data,
-            time);
+        ChFieldData* mp_data = data.matpoints_data.size() ? data.matpoints_data[i_point].get() : nullptr;
+        if (auto j2_mat = dynamic_cast<ChMaterial3DStressPlasticJ2*>(material_thermalstress->material_stress.get())) {
+            const unsigned int i_field_temp = 0;
+            const unsigned int i_field_displ = 1;
+            auto& aux = data.matpoints_data_aux[i_point];
+
+            ChVector3d eta;
+            double weight = 0.0;
+            melement->GetMaterialPointWeight(melement->GetQuadratureOrder(), i_point, weight, eta);
+            ChRowVectorDynamic<> N;
+            melement->ComputeN(eta, N);
+            ChMatrixDynamic<> dNde;
+            melement->ComputedNde(eta, dNde);
+            ChMatrix33d J_X_inv;
+            melement->ComputeJinv(eta, J_X_inv);
+
+            ChMatrixDynamic<> T_hm;
+            this->GetFieldPackedStateBlockDt(melement, data, T_hm, i_field_temp);
+            double T = T_hm.row(0).dot(N);
+            ChMatrixDynamic<> x_hh(3, melement->GetNumNodes());
+            this->GetFieldPackedStateBlock(melement, data, x_hh, i_field_displ);
+            ChMatrix33d F = (x_hh * dNde.transpose()) * J_X_inv;
+            double alpha_t = material_thermalstress->GetThermalStretch(T);
+            ChMatrix33d F_t_inv;
+            F_t_inv.setZero();
+            F_t_inv.fillDiagonal(1.0 / alpha_t);
+            ChMatrix33d F_m = F * F_t_inv;
+
+            if (!aux.has_state || aux.T != T || (aux.F_m.array() != F_m.array()).any()) {
+                ChStressTensor<> S_stress;
+                j2_mat->ComputeStress(S_stress, F_m, T, mp_data, &data.element_data);
+                aux.F = F;
+                aux.F_m = F_m;
+                aux.F_t_inv = F_t_inv;
+                aux.S_pk2 = alpha_t * S_stress;
+                aux.T = T;
+            }
+
+            const double dt = time - m_last_committed_time;
+            if (m_taylor_quinney > 0.0 && dt > 0.0) {
+                if (auto* j2_data = dynamic_cast<ChFieldDataPlasticJ2*>(mp_data)) {
+                    aux.q_p_committed = m_taylor_quinney * (alpha_t * alpha_t * alpha_t) * j2_data->dw_p_trial / dt;
+                } else {
+                    aux.q_p_committed = 0.0;
+                }
+            } else {
+                aux.q_p_committed = 0.0;
+            }
+            aux.q_p = aux.q_p_committed;
+            aux.has_state = false;
+        }
+        material_thermalstress->material_stress->ComputeUpdateEndStep(mp_data, &data.element_data, time);
         //material_thermalstress->material_thermal->ComputeUpdateEndStep(); // not needed as thermal materials do not have end step updates
     }
 
@@ -503,6 +624,18 @@ public:
     /// Tell if this model uses a lumped (diagonal) mass matrix for the displacement field.
     bool UsingLumpedMass() const { return lumped_mass; }
 
+    /// Set the Taylor-Quinney inelastic heat fraction beta in [0, 1] (default: 0.0, disabled).
+    /// When nonzero with a J2 elastoplastic stress material, the volumetric heat source
+    /// q_p = beta * J_t * dw_p / dt is added to the thermal balance.
+    void SetTaylorQuinneyFraction(double beta) {
+        if (!std::isfinite(beta) || beta < 0.0 || beta > 1.0)
+            throw std::invalid_argument("ChFEModelThermoDeformation: Taylor-Quinney fraction must be in [0, 1]");
+        m_taylor_quinney = beta;
+    }
+
+    /// Get the Taylor-Quinney inelastic heat fraction beta in [0, 1].
+    double GetTaylorQuinneyFraction() const { return m_taylor_quinney; }
+
     //
     // EXTRACTORS for drawing stuff in postprocessors/visualization:
     //
@@ -567,6 +700,11 @@ public:
         }
     };
 
+    /// Extract the volumetric plastic dissipation heating rate q_p (in W/m^3 per unit reference volume).
+    class ExtractPlasticHeatRate : public ChVisualDataExtractorScalar<ExtractPlasticHeatRate, ChFieldDataAuxiliaryThermoDeformation, DataAtMaterialpoint> {
+        virtual double ExtractImpl(const ChFieldDataAuxiliaryThermoDeformation* fdata) const override { return fdata->q_p; }
+    };
+
 protected:
 
     /// Get the material of the model. Called when creating auxiliary data per material point.
@@ -606,6 +744,8 @@ private:
     int num_points_gravity;
     ChVector3d gravity_G_acceleration;
     bool lumped_mass = false;
+    double m_taylor_quinney = 0.0;
+    double m_last_committed_time = 0.0;
 };
 
 

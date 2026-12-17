@@ -15,6 +15,8 @@
 #ifndef CHFIELDELEMENT_H
 #define CHFIELDELEMENT_H
 
+#include <cmath>
+
 #include "chrono/core/ChApiCE.h"
 #include "chrono/core/ChFrame.h"
 #include "chrono/physics/ChLoadable.h"
@@ -103,9 +105,18 @@ public:
     virtual double ComputeJinv(const ChVector3d eta, ChMatrix33d& Jinv) {
         ChMatrix33<double> J;
         this->ComputeJ(eta, J);
+        const double scale = J.col(0).norm() * J.col(1).norm() * J.col(2).norm();
+        if (!std::isfinite(scale) || scale <= 0.0) {
+            Jinv.setZero();
+            return 0.0;
+        }
         double mdet;
         bool isinvertible;
-        J.computeInverseAndDetWithCheck(Jinv, mdet, isinvertible, 1e-9);
+        J.computeInverseAndDetWithCheck(Jinv, mdet, isinvertible, 1e-15 * scale);
+        if (!isinvertible || !std::isfinite(mdet)) {
+            Jinv.setZero();
+            return 0.0;
+        }
         return mdet;
     }
 
