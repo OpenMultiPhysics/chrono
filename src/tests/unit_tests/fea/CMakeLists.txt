@@ -50,6 +50,7 @@ set(TESTS
     utest_FEA_shell_reissner4_tangent
     utest_FEA_beam_iga_mass
     utest_FEA_ANCFhexa_3813_9_plastic_step
+    utest_FEA_krm_assembly_and_mass_cache
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
@@ -68,6 +69,8 @@ if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
     utest_FEA_hexa8_mean_dilatation
     utest_FEA_smc_cylinder_mesh
     utest_FEA_moving_heat_source
+    utest_FEA_parallel_reproducible
+    utest_FEA_thermo_plastic_j2
   )
 endif()
 

@@ -19,12 +19,15 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "chrono/core/ChFrame.h"
 #include "chrono/physics/ChLoad.h"
 #include "chrono/physics/ChObject.h"
 #include "chrono/physics/ChSystem.h"
+#include "chrono/utils/ChOpenMP.h"
 
+#include "chrono/fea/ChElementGeneric.h"
 #include "chrono/fea/ChElementTetraCorot_4.h"
 #include "chrono/fea/ChMesh.h"
 #include "chrono/input_output/ChCheckpointBlock.h"
@@ -33,6 +36,52 @@
 
 namespace chrono {
 namespace fea {
+
+namespace {
+
+constexpr int kMeshParallelThreshold = 64;
+
+bool AllElementsGeneric(const std::vector<std::shared_ptr<ChElementBase>>& elements) {
+    for (const auto& elem : elements) {
+        if (!dynamic_cast<const ChElementGeneric*>(elem.get()))
+            return false;
+    }
+    return true;
+}
+
+void BuildElementDofOffsets(const std::vector<std::shared_ptr<ChElementBase>>& elements, std::vector<size_t>& offsets) {
+    const size_t n_elems = elements.size();
+    offsets.resize(n_elems + 1);
+    offsets[0] = 0;
+    for (size_t ie = 0; ie < n_elems; ++ie) {
+        offsets[ie + 1] = offsets[ie] + elements[ie]->GetNumCoordsPosLevel();
+    }
+}
+
+void ScatterElementContributions(const std::vector<std::shared_ptr<ChElementBase>>& elements,
+                                 const std::vector<size_t>& offsets,
+                                 const std::vector<double>& buffer,
+                                 ChVectorDynamic<>& R) {
+    const size_t n_elems = elements.size();
+    for (size_t ie = 0; ie < n_elems; ++ie) {
+        const auto& elem = elements[ie];
+        const double* fi = buffer.data() + offsets[ie];
+        unsigned int stride = 0;
+        const unsigned int nnodes = elem->GetNumNodes();
+        for (unsigned int in = 0; in < nnodes; ++in) {
+            const auto& node = elem->GetNode(in);
+            const unsigned int node_dofs = elem->GetNodeNumCoordsPosLevelActive(in);
+            if (!node->IsFixed()) {
+                const unsigned int vel_off = node->NodeGetOffsetVelLevel();
+                for (unsigned int j = 0; j < node_dofs; ++j)
+                    R(vel_off + j) += fi[stride + j];
+            }
+            stride += elem->GetNodeNumCoordsPosLevel(in);
+        }
+    }
+}
+
+}  // namespace
 
 // Add the element mass lumped at its nodes to the nodal masses, by diagonal scaling of the element mass matrix (HRZ,
 // Hinton, Rock and Zienkiewicz, 1976): the mass of a node is proportional to the mean of the diagonal entries of the
@@ -303,9 +352,13 @@ void ChMesh::Update(double m_time, UpdateFlags update_flags) {
     // Parent class update
     ChIndexedNodes::Update(m_time, update_flags);
 
-    for (unsigned int i = 0; i < velements.size(); i++) {
+    const int n_elems = static_cast<int>(velements.size());
+    const int nthreads = GetSystem() ? static_cast<int>(GetSystem()->GetNumThreadsChrono()) : 1;
+
+#pragma omp parallel for schedule(static) num_threads(nthreads) if (n_elems >= kMeshParallelThreshold && nthreads > 1)
+    for (int ie = 0; ie < n_elems; ie++) {
         //    - update auxiliary stuff, ex. update element's rotation matrices if corotational..
-        velements[i]->Update();
+        velements[ie]->Update();
     }
 }
 
@@ -445,24 +498,93 @@ void ChMesh::IntLoadResidual_F(const unsigned int off, ChVectorDynamic<>& R, con
         }
     }
 
-    int nthreads = GetSystem()->nthreads_chrono;
+    const int n_elems = static_cast<int>(velements.size());
+    const int nthreads = GetSystem() ? static_cast<int>(GetSystem()->GetNumThreadsChrono()) : 1;
+    const bool use_parallel = (n_elems >= kMeshParallelThreshold && nthreads > 1);
 
-    // elements internal forces
-    timer_internal_forces.start();
-    //// PARALLEL FOR, must use omp atomic to avoid race condition in writing to R
-#pragma omp parallel for schedule(dynamic, 4) num_threads(nthreads) if (velements.size() >= 256 && nthreads > 1)
-    for (int ie = 0; ie < velements.size(); ie++) {
-        velements[ie]->EleIntLoadResidual_F(R, c);
-    }
-    timer_internal_forces.stop();
-    ncalls_internal_forces++;
+    if (!use_parallel) {
+        // elements internal forces
+        timer_internal_forces.start();
+        for (int ie = 0; ie < n_elems; ie++) {
+            velements[ie]->EleIntLoadResidual_F(R, c);
+        }
+        timer_internal_forces.stop();
+        ncalls_internal_forces++;
 
-    // elements gravity forces
-    if (automatic_gravity_load) {
-        //// PARALLEL FOR, must use omp atomic to avoid race condition in writing to R
-#pragma omp parallel for schedule(dynamic, 4) num_threads(nthreads) if (velements.size() >= 256 && nthreads > 1)
-        for (int ie = 0; ie < velements.size(); ie++) {
-            velements[ie]->EleIntLoadResidual_F_gravity(R, GetSystem()->GetGravitationalAcceleration(), c);
+        // elements gravity forces
+        if (automatic_gravity_load && system) {
+            const ChVector3d g_acc = system->GetGravitationalAcceleration();
+            for (int ie = 0; ie < n_elems; ie++) {
+                velements[ie]->EleIntLoadResidual_F_gravity(R, g_acc, c);
+            }
+        }
+    } else if (AllElementsGeneric(velements)) {
+        std::vector<size_t> elem_offsets;
+        BuildElementDofOffsets(velements, elem_offsets);
+        std::vector<double> elem_buffer(elem_offsets.back());
+
+        // elements internal forces (computed in parallel, reduced in deterministic element order)
+        timer_internal_forces.start();
+#pragma omp parallel num_threads(nthreads)
+        {
+            ChVectorDynamic<> Fi_local;
+#pragma omp for schedule(dynamic, 4)
+            for (int ie = 0; ie < n_elems; ie++) {
+                const auto& elem = velements[ie];
+                const unsigned int ncoords = elem->GetNumCoordsPosLevel();
+                Fi_local.resize(ncoords);
+                elem->ComputeInternalForces(Fi_local);
+                Fi_local *= c;
+                std::copy_n(Fi_local.data(), ncoords, elem_buffer.data() + elem_offsets[ie]);
+            }
+        }
+        ScatterElementContributions(velements, elem_offsets, elem_buffer, R);
+        timer_internal_forces.stop();
+        ncalls_internal_forces++;
+
+        // elements gravity forces
+        if (automatic_gravity_load && system) {
+            const ChVector3d g_acc = system->GetGravitationalAcceleration();
+#pragma omp parallel num_threads(nthreads)
+            {
+                ChVectorDynamic<> Fg_local;
+#pragma omp for schedule(dynamic, 4)
+                for (int ie = 0; ie < n_elems; ie++) {
+                    const auto& elem = velements[ie];
+                    const unsigned int ncoords = elem->GetNumCoordsPosLevel();
+                    Fg_local.resize(ncoords);
+                    elem->ComputeGravityForces(Fg_local, g_acc);
+                    Fg_local *= c;
+                    std::copy_n(Fg_local.data(), ncoords, elem_buffer.data() + elem_offsets[ie]);
+                }
+            }
+            ScatterElementContributions(velements, elem_offsets, elem_buffer, R);
+        }
+    } else {
+        // Fallback for custom ChElementBase subclasses overriding EleIntLoadResidual_* directly:
+        // per-thread buffers summed in fixed ascending thread-id order.
+        std::vector<ChVectorDynamic<double>> thread_R(nthreads, ChVectorDynamic<double>::Zero(R.size()));
+
+        timer_internal_forces.start();
+#pragma omp parallel for schedule(static) num_threads(nthreads)
+        for (int ie = 0; ie < n_elems; ie++) {
+            velements[ie]->EleIntLoadResidual_F(thread_R[ChOMP::GetThreadNum()], c);
+        }
+        for (int t = 0; t < nthreads; ++t)
+            R += thread_R[t];
+        timer_internal_forces.stop();
+        ncalls_internal_forces++;
+
+        if (automatic_gravity_load && system) {
+            const ChVector3d g_acc = system->GetGravitationalAcceleration();
+            for (auto& buf : thread_R)
+                buf.setZero();
+#pragma omp parallel for schedule(static) num_threads(nthreads)
+            for (int ie = 0; ie < n_elems; ie++) {
+                velements[ie]->EleIntLoadResidual_F_gravity(thread_R[ChOMP::GetThreadNum()], g_acc, c);
+            }
+            for (int t = 0; t < nthreads; ++t)
+                R += thread_R[t];
         }
     }
 
@@ -574,8 +696,56 @@ void ChMesh::IntLoadResidual_Mv(const unsigned int off,      ///< offset in R re
     }
 
     // internal masses
-    for (unsigned int ie = 0; ie < velements.size(); ie++) {
-        velements[ie]->EleIntLoadResidual_Mv(R, w, c);
+    const int n_elems = static_cast<int>(velements.size());
+    const int nthreads = GetSystem() ? static_cast<int>(GetSystem()->GetNumThreadsChrono()) : 1;
+
+    if (n_elems < kMeshParallelThreshold || nthreads <= 1) {
+        for (int ie = 0; ie < n_elems; ie++) {
+            velements[ie]->EleIntLoadResidual_Mv(R, w, c);
+        }
+    } else if (AllElementsGeneric(velements)) {
+        std::vector<size_t> elem_offsets;
+        BuildElementDofOffsets(velements, elem_offsets);
+        std::vector<double> mv_buffer(elem_offsets.back());
+
+#pragma omp parallel num_threads(nthreads)
+        {
+            ChMatrixDynamic<> Mi_local;
+            ChVectorDynamic<> mqi_local;
+            ChVectorDynamic<> Fi_local;
+#pragma omp for schedule(dynamic, 4)
+            for (int ie = 0; ie < n_elems; ie++) {
+                const auto& elem = velements[ie];
+                const unsigned int ncoords = elem->GetNumCoordsPosLevel();
+                Mi_local.setZero(ncoords, ncoords);
+                elem->ComputeMmatrixGlobal(Mi_local);
+
+                mqi_local.setZero(ncoords);
+                unsigned int stride = 0;
+                const unsigned int nnodes = elem->GetNumNodes();
+                for (unsigned int in = 0; in < nnodes; ++in) {
+                    const auto& node = elem->GetNode(in);
+                    const unsigned int node_dofs = elem->GetNodeNumCoordsPosLevelActive(in);
+                    if (!node->IsFixed()) {
+                        mqi_local.segment(stride, node_dofs) = w.segment(node->NodeGetOffsetVelLevel(), node_dofs);
+                    }
+                    stride += elem->GetNodeNumCoordsPosLevel(in);
+                }
+
+                Fi_local.resize(ncoords);
+                Fi_local.noalias() = c * Mi_local * mqi_local;
+                std::copy_n(Fi_local.data(), ncoords, mv_buffer.data() + elem_offsets[ie]);
+            }
+        }
+        ScatterElementContributions(velements, elem_offsets, mv_buffer, R);
+    } else {
+        std::vector<ChVectorDynamic<double>> thread_R(nthreads, ChVectorDynamic<double>::Zero(R.size()));
+#pragma omp parallel for schedule(static) num_threads(nthreads)
+        for (int ie = 0; ie < n_elems; ie++) {
+            velements[ie]->EleIntLoadResidual_Mv(thread_R[ChOMP::GetThreadNum()], w, c);
+        }
+        for (int t = 0; t < nthreads; ++t)
+            R += thread_R[t];
     }
 }
 
@@ -631,11 +801,12 @@ void ChMesh::InjectKRMMatrices(ChSystemDescriptor& descriptor) {
 }
 
 void ChMesh::LoadKRMMatrices(double Kfactor, double Rfactor, double Mfactor) {
-    int nthreads = GetSystem()->nthreads_chrono;
+    const int n_elems = static_cast<int>(velements.size());
+    const int nthreads = GetSystem() ? static_cast<int>(GetSystem()->GetNumThreadsChrono()) : 1;
 
     timer_KRMload.start();
-#pragma omp parallel for num_threads(nthreads) if (velements.size() >= 256 && nthreads > 1)
-    for (int ie = 0; ie < velements.size(); ie++)
+#pragma omp parallel for num_threads(nthreads) if (n_elems >= kMeshParallelThreshold && nthreads > 1)
+    for (int ie = 0; ie < n_elems; ie++)
         velements[ie]->LoadKRMMatrices(Kfactor, Rfactor, Mfactor);
     timer_KRMload.stop();
     ncalls_KRMload++;

@@ -638,8 +638,11 @@ public:
         // Parent class update
         ChPhysicsItem::Update(time, update_flags);
 
-        for (auto* mel_ptr : this->element_order) {
-            mel_ptr->first->Update();
+        const int n_elems = static_cast<int>(this->element_order.size());
+        const int nthreads = this->GetSystem() ? static_cast<int>(this->GetSystem()->GetNumThreadsChrono()) : 1;
+#pragma omp parallel for schedule(static) num_threads(nthreads) if (this->SupportsParallelAssembly() && n_elems >= kParallelThreshold && nthreads > 1)
+        for (int ie = 0; ie < n_elems; ++ie) {
+            this->element_order[ie]->first->Update();
         }
     }
 
@@ -829,51 +832,35 @@ public:
         // loads on nodes connected by the elements of the model - here come the internal force vectors!!!
         const int n_elems = static_cast<int>(this->element_order.size());
         const int nthreads = this->GetSystem() ? static_cast<int>(this->GetSystem()->GetNumThreadsChrono()) : 1;
-        if (this->SupportsParallelAssembly() && n_elems >= 64 && nthreads > 1) {
+        if (this->SupportsParallelAssembly() && n_elems >= kParallelThreshold && nthreads > 1) {
+            std::vector<size_t> elem_offsets;
+            BuildElementDofOffsets(elem_offsets);
+            std::vector<double> fi_buffer(elem_offsets.back());
+
 #pragma omp parallel num_threads(nthreads)
             {
                 ChVectorDynamic<> Fi;  // reused per thread; resized and zeroed by ElementComputeInternalLoads
-#pragma omp for schedule(dynamic, 4) nowait
+#pragma omp for schedule(dynamic, 4)
                 for (int ie = 0; ie < n_elems; ++ie) {
                     auto& mel = *(this->element_order[ie]);
                     ElementComputeInternalLoads(mel.first, mel.second, Fi);
-
-                    // Fi is contiguous, so must store sparsely in R, per each node and per each field of node
-                    unsigned int stride = 0;
-                    for (unsigned int i_field = 0; i_field < this->fields.size(); ++i_field) {
-                        int nfield_coords = this->fields[i_field]->GetNumFieldCoordsVelLevel();
-                        for (unsigned int i_node = 0; i_node < mel.first->GetNumNodes(); i_node++) {
-                            ChFieldDataState* mfielddata = mel.second.nodes_data[i_node][i_field];
-                            if (!mfielddata->IsFixed()) {
-                                const unsigned int vel_off = mfielddata->DataGetOffsetVelLevel();
-                                for (int k = 0; k < nfield_coords; ++k) {
-#pragma omp atomic
-                                    R(vel_off + k) += c * Fi(stride + k);
-                                }
-                            }
-                            stride += nfield_coords;
-                        }
-                    }
+                    const size_t ncoords = elem_offsets[ie + 1] - elem_offsets[ie];
+                    std::copy_n(Fi.data(), ncoords, fi_buffer.data() + elem_offsets[ie]);
                 }
+            }
+
+            // Scatter in fixed element order so results are bit-reproducible across thread counts and schedules.
+            for (int ie = 0; ie < n_elems; ++ie) {
+                auto& mel = *(this->element_order[ie]);
+                Eigen::Map<const ChVectorDynamic<double>> Fi(fi_buffer.data() + elem_offsets[ie], static_cast<Eigen::Index>(elem_offsets[ie + 1] - elem_offsets[ie]));
+                ScatterElementFieldVector(mel, Fi, c, R);
             }
         } else {
             ChVectorDynamic<> Fi;  // reused across elements; resized and zeroed by ElementComputeInternalLoads
             for (int ie = 0; ie < n_elems; ++ie) {
                 auto& mel = *(this->element_order[ie]);
                 ElementComputeInternalLoads(mel.first, mel.second, Fi);
-
-                // Fi is contiguous, so must store sparsely in R, per each node and per each field of node
-                unsigned int stride = 0;
-                for (unsigned int i_field = 0; i_field < this->fields.size(); ++i_field) {
-                    int nfield_coords = this->fields[i_field]->GetNumFieldCoordsVelLevel();
-                    for (unsigned int i_node = 0; i_node < mel.first->GetNumNodes(); i_node++) {
-                        ChFieldDataState* mfielddata = mel.second.nodes_data[i_node][i_field];
-                        if (!mfielddata->IsFixed()) {
-                            R.segment(mfielddata->DataGetOffsetVelLevel(), nfield_coords) += c * Fi.segment(stride, nfield_coords);
-                        }
-                        stride += nfield_coords;
-                    }
-                }
+                ScatterElementFieldVector(mel, Fi, c, R);
             }  // end loop on elements
         }
     }
@@ -903,56 +890,48 @@ public:
 
         // M*w   caused by elements, where M is the mass matrix of the element
         const bool cache_mass = this->HasConstantMassMatrix();
-        ChMatrixDynamic<> M_buf;
-        ChVectorDynamic<> W_i;
-        ChVectorDynamic<> R_i;
-        for (auto* mel_ptr : this->element_order) {
-            auto& mel = *mel_ptr;
+        const int n_elems = static_cast<int>(this->element_order.size());
+        const int nthreads = this->GetSystem() ? static_cast<int>(this->GetSystem()->GetNumThreadsChrono()) : 1;
 
-            int numelcoords = this->GetNumPerNodeCoordsVelLevel() * mel.first->GetNumNodes();
+        if (this->SupportsParallelAssembly() && n_elems >= kParallelThreshold && nthreads > 1) {
+            std::vector<size_t> elem_offsets;
+            BuildElementDofOffsets(elem_offsets);
+            std::vector<double> mv_buffer(elem_offsets.back());
 
-            const ChMatrixDynamic<>* M_ptr = nullptr;
-            if (cache_mass) {
-                if (!mel.second.M_cached_valid) {
-                    mel.second.M_cached.setZero(numelcoords, numelcoords);
-                    ElementComputeKRMmatrices(mel.first, mel.second, mel.second.M_cached, 0, 0, 1);
-                    mel.second.M_cached_valid = true;
-                }
-                M_ptr = &mel.second.M_cached;
-            } else {
-                M_buf.setZero(numelcoords, numelcoords);
-                ElementComputeKRMmatrices(mel.first, mel.second, M_buf, 0, 0, 1);
-                M_ptr = &M_buf;
-            }
-
-            W_i.setZero(numelcoords);
-            // sparse w to contiguous W_i
-            unsigned int stride = 0;
-            for (unsigned int i_field = 0; i_field < this->fields.size(); ++i_field) {
-                int nfield_coords = this->fields[i_field]->GetNumFieldCoordsVelLevel();
-                for (unsigned int i_node = 0; i_node < mel.first->GetNumNodes(); i_node++) {
-                    ChFieldDataState* mfielddata = mel.second.nodes_data[i_node][i_field];
-                    if (!mfielddata->IsFixed()) {
-                        W_i.segment(stride, nfield_coords) = w.segment(mfielddata->DataGetOffsetVelLevel(), nfield_coords);
-                    }
-                    stride += nfield_coords;
+#pragma omp parallel num_threads(nthreads)
+            {
+                ChMatrixDynamic<> M_buf;
+                ChVectorDynamic<> W_i;
+                ChVectorDynamic<> R_i;
+#pragma omp for schedule(dynamic, 4)
+                for (int ie = 0; ie < n_elems; ++ie) {
+                    auto& mel = *(this->element_order[ie]);
+                    const int numelcoords = static_cast<int>(elem_offsets[ie + 1] - elem_offsets[ie]);
+                    const ChMatrixDynamic<>* M_ptr = ComputeElementMassMatrix(mel, numelcoords, cache_mass, M_buf);
+                    GatherElementFieldVector(mel, numelcoords, w, W_i);
+                    R_i.resize(numelcoords);
+                    R_i.noalias() = (*M_ptr) * W_i;
+                    std::copy_n(R_i.data(), numelcoords, mv_buffer.data() + elem_offsets[ie]);
                 }
             }
 
-            R_i.resize(numelcoords);
-            R_i.noalias() = (*M_ptr) * W_i;
-
-            // R_i = c*M_i*W_i is contiguous, so must store sparsely in R, per each node and per each field of node
-            stride = 0;
-            for (unsigned int i_field = 0; i_field < this->fields.size(); ++i_field) {
-                int nfield_coords = this->fields[i_field]->GetNumFieldCoordsVelLevel();
-                for (unsigned int i_node = 0; i_node < mel.first->GetNumNodes(); i_node++) {
-                    ChFieldDataState* mfielddata = mel.second.nodes_data[i_node][i_field];
-                    if (!mfielddata->IsFixed()) {
-                        R.segment(mfielddata->DataGetOffsetVelLevel(), nfield_coords) += c * R_i.segment(stride, nfield_coords);
-                    }
-                    stride += nfield_coords;
-                }
+            for (int ie = 0; ie < n_elems; ++ie) {
+                auto& mel = *(this->element_order[ie]);
+                Eigen::Map<const ChVectorDynamic<double>> R_i(mv_buffer.data() + elem_offsets[ie], static_cast<Eigen::Index>(elem_offsets[ie + 1] - elem_offsets[ie]));
+                ScatterElementFieldVector(mel, R_i, c, R);
+            }
+        } else {
+            ChMatrixDynamic<> M_buf;
+            ChVectorDynamic<> W_i;
+            ChVectorDynamic<> R_i;
+            for (auto* mel_ptr : this->element_order) {
+                auto& mel = *mel_ptr;
+                const int numelcoords = this->GetNumPerNodeCoordsVelLevel() * mel.first->GetNumNodes();
+                const ChMatrixDynamic<>* M_ptr = ComputeElementMassMatrix(mel, numelcoords, cache_mass, M_buf);
+                GatherElementFieldVector(mel, numelcoords, w, W_i);
+                R_i.resize(numelcoords);
+                R_i.noalias() = (*M_ptr) * W_i;
+                ScatterElementFieldVector(mel, R_i, c, R);
             }
         }
     }
@@ -1068,7 +1047,7 @@ public:
     virtual void LoadKRMMatrices(double Kfactor, double Rfactor, double Mfactor) override {
         const int n_elems = static_cast<int>(this->element_order.size());
         const int nthreads = this->GetSystem() ? static_cast<int>(this->GetSystem()->GetNumThreadsChrono()) : 1;
-#pragma omp parallel for schedule(dynamic, 4) num_threads(nthreads) if (this->SupportsParallelAssembly() && n_elems >= 64 && nthreads > 1)
+#pragma omp parallel for schedule(dynamic, 4) num_threads(nthreads) if (this->SupportsParallelAssembly() && n_elems >= kParallelThreshold && nthreads > 1)
         for (int ie = 0; ie < n_elems; ++ie) {
             auto& mel = *(this->element_order[ie]);
             if (mel.second.element_data.GetKRM()) {
@@ -1113,6 +1092,64 @@ protected:
     std::array < std::shared_ptr<ChFieldBase>, std::tuple_size_v<T_per_node> > fields;
 
 private:
+  static constexpr int kParallelThreshold = 32;
+
+  using ElementEntry = typename std::unordered_map<std::shared_ptr<ChFieldElement>, DataPerElement>::value_type;
+
+  void BuildElementDofOffsets(std::vector<size_t>& offsets) {
+      const size_t n_elems = this->element_order.size();
+      const int per_node_coords = this->GetNumPerNodeCoordsVelLevel();
+      offsets.resize(n_elems + 1);
+      offsets[0] = 0;
+      for (size_t ie = 0; ie < n_elems; ++ie) {
+          offsets[ie + 1] = offsets[ie] + static_cast<size_t>(per_node_coords * this->element_order[ie]->first->GetNumNodes());
+      }
+  }
+
+  const ChMatrixDynamic<>* ComputeElementMassMatrix(ElementEntry& mel, int numelcoords, bool cache_mass, ChMatrixDynamic<>& M_buf) {
+      if (cache_mass) {
+          if (!mel.second.M_cached_valid) {
+              mel.second.M_cached.setZero(numelcoords, numelcoords);
+              ElementComputeKRMmatrices(mel.first, mel.second, mel.second.M_cached, 0, 0, 1);
+              mel.second.M_cached_valid = true;
+          }
+          return &mel.second.M_cached;
+      }
+      M_buf.setZero(numelcoords, numelcoords);
+      ElementComputeKRMmatrices(mel.first, mel.second, M_buf, 0, 0, 1);
+      return &M_buf;
+  }
+
+  void GatherElementFieldVector(const ElementEntry& mel, int numelcoords, const ChVectorDynamic<>& w, ChVectorDynamic<>& W_i) {
+      W_i.setZero(numelcoords);
+      unsigned int stride = 0;
+      for (unsigned int i_field = 0; i_field < this->fields.size(); ++i_field) {
+          const int nfield_coords = this->fields[i_field]->GetNumFieldCoordsVelLevel();
+          for (unsigned int i_node = 0; i_node < mel.first->GetNumNodes(); i_node++) {
+              ChFieldDataState* mfielddata = mel.second.nodes_data[i_node][i_field];
+              if (!mfielddata->IsFixed()) {
+                  W_i.segment(stride, nfield_coords) = w.segment(mfielddata->DataGetOffsetVelLevel(), nfield_coords);
+              }
+              stride += nfield_coords;
+          }
+      }
+  }
+
+  template <typename VecType>
+  void ScatterElementFieldVector(const ElementEntry& mel, const VecType& vec, double c, ChVectorDynamic<>& R) {
+      unsigned int stride = 0;
+      for (unsigned int i_field = 0; i_field < this->fields.size(); ++i_field) {
+          const int nfield_coords = this->fields[i_field]->GetNumFieldCoordsVelLevel();
+          for (unsigned int i_node = 0; i_node < mel.first->GetNumNodes(); i_node++) {
+              ChFieldDataState* mfielddata = mel.second.nodes_data[i_node][i_field];
+              if (!mfielddata->IsFixed()) {
+                  R.segment(mfielddata->DataGetOffsetVelLevel(), nfield_coords) += c * vec.segment(stride, nfield_coords);
+              }
+              stride += nfield_coords;
+          }
+      }
+  }
+
     int per_node_coords_pos = 0;
     int per_node_coords_vel = 0;
     int num_nodes = 0;
