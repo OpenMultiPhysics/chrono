@@ -81,6 +81,8 @@ double ChSolverPSOR::Solve(ChSystemDescriptor& sysd) {
     std::fill(violation_history.begin(), violation_history.end(), 0.0);
     std::fill(dlambda_history.begin(), dlambda_history.end(), 0.0);
 
+    StagnationState stagnation_state;
+
     for (int iter = 0; iter < m_max_iterations; iter++) {
         maxviolation = 0;
         maxdeltalambda = 0;
@@ -231,6 +233,12 @@ double ChSolverPSOR::Solve(ChSystemDescriptor& sysd) {
         // Terminate the loop if violation in constraints has been successfully limited.
         if (maxviolation < m_tolerance)
             break;
+
+        if (CheckStagnation(stagnation_state, maxviolation)) {
+            if (verbose)
+                std::cout << "PSOR stagnation early-exit at iter: " << iter << " with violation: " << maxviolation << std::endl;
+            break;
+        }
 
     }  // end iteration loop
 

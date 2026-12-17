@@ -138,6 +138,8 @@ double ChSolverAPGD::Solve(ChSystemDescriptor& sysd) {
     std::fill(violation_history.begin(), violation_history.end(), 0.0);
     std::fill(dlambda_history.begin(), dlambda_history.end(), 0.0);
 
+    StagnationState stagnation_state;
+
     // (7) for k := 0 to N_max
     for (m_iterations = 0; m_iterations < m_max_iterations; m_iterations++) {
         // (8) g = N * y_k - r
@@ -222,6 +224,13 @@ double ChSolverAPGD::Solve(ChSystemDescriptor& sysd) {
         // perform some tasks at the end of the iteration
         if (this->record_violation_history) {
             AtIterationEnd(residual, (gammaNew - gamma).lpNorm<Eigen::Infinity>(), m_iterations);
+        }
+
+        if (CheckStagnation(stagnation_state, residual)) {
+            if (verbose)
+                std::cout << "APGD stagnation early-exit at iter: " << m_iterations << " with residual: " << residual << std::endl;
+            m_iterations++;
+            break;
         }
 
         // Update iterates

@@ -135,6 +135,8 @@ double ChSolverBB::Solve(ChSystemDescriptor& sysd) {
     std::fill(violation_history.begin(), violation_history.end(), 0.0);
     std::fill(dlambda_history.begin(), dlambda_history.end(), 0.0);
 
+    StagnationState stagnation_state;
+
     for (int iter = 0; iter < m_max_iterations; iter++) {
         // Dg = Di*g;
         mDg = mg;
@@ -296,6 +298,12 @@ double ChSolverBB::Solve(ChSystemDescriptor& sysd) {
         if (maxd < m_tolerance) {
             if (verbose)
                 std::cout << "Converged at iter: " << iter << " with residual: " << maxd << std::endl;
+            break;
+        }
+
+        if (CheckStagnation(stagnation_state, maxd)) {
+            if (verbose)
+                std::cout << "BB stagnation early-exit at iter: " << iter << " with residual: " << maxd << std::endl;
             break;
         }
     }

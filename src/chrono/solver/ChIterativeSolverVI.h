@@ -68,6 +68,18 @@ class ChApi ChIterativeSolverVI : public ChIterativeSolver, public ChSolverVI {
     /// value is in the 0.8 ... 1.0 range (lower values improve accuracy but at the cost of slower convergence)
     void SetSharpnessLambda(double mval);
 
+    /// Set the stagnation early-exit window in consecutive iterations (default: 0, disabled).
+    /// When positive, the solver stops early if its tracked residual/violation remains within
+    /// the stagnation tolerance for this many consecutive iterations while at or below the floor.
+    void SetStagnationWindow(int window);
+
+    /// Set the relative tolerance used by stagnation early-exit (default: 1e-4).
+    void SetStagnationTolerance(double tol);
+
+    /// Set the violation/residual floor above which stagnation early-exit is suppressed (default: 1e-2).
+    /// Pass a large value (e.g. std::numeric_limits<double>::infinity()) to disable the floor guard.
+    void SetStagnationFloor(double floor);
+
     /// Set the maximum number of iterations.
     virtual void SetMaxIterations(int max_iterations) override;
 
@@ -81,6 +93,15 @@ class ChApi ChIterativeSolverVI : public ChIterativeSolver, public ChSolverVI {
 
     /// Return the current value of the sharpness factor.
     double GetSharpnessLambda() const { return m_shlambda; }
+
+    /// Return the stagnation early-exit window length (0 if disabled).
+    int GetStagnationWindow() const { return m_stagnation_window; }
+
+    /// Return the relative tolerance used by stagnation early-exit.
+    double GetStagnationTolerance() const { return m_stagnation_tolerance; }
+
+    /// Return the violation/residual floor for stagnation early-exit.
+    double GetStagnationFloor() const { return m_stagnation_floor; }
 
     /// Return the number of iterations performed during the last solve.
     virtual int GetIterations() const override { return m_iterations; }
@@ -110,20 +131,36 @@ class ChApi ChIterativeSolverVI : public ChIterativeSolver, public ChSolverVI {
     /// Note: 'iternum' starts at 0 for the first iteration.
     void AtIterationEnd(double mmaxviolation, double mdeltalambda, unsigned int iternum);
 
+    /// Per-solve state for stagnation early-exit tracking.
+    struct StagnationState {
+        double anchor = 0.0;
+        int count = 0;
+        bool initialized = false;
+    };
+
+    /// Update stagnation tracking with the current iteration residual/violation and return true when
+    /// stagnation early-exit should trigger. Always returns false when m_stagnation_window <= 0.
+    bool CheckStagnation(StagnationState& state, double residual) const;
+
   protected:
     /// Indicate whether or not the Solve() phase requires an up-to-date problem matrix.
     /// Typically, this is the case for iterative solvers (as the matrix is needed for
     /// the matrix-vector operations).
     virtual bool SolveRequiresMatrix() const override { return true; }
 
-    int m_iterations;   ///< number of iterations performed by the solver during last call to Solve()
-    double m_omega;     ///< over-relaxation factor
-    double m_shlambda;  ///< sharpness factor
+    int m_iterations;               ///< number of iterations performed by the solver during last call to Solve()
+    double m_omega;                 ///< over-relaxation factor
+    double m_shlambda;              ///< sharpness factor
+    int m_stagnation_window;        ///< consecutive stagnant iterations required for early exit (0 = disabled)
+    double m_stagnation_tolerance;  ///< relative residual change band for stagnation detection
+    double m_stagnation_floor;      ///< maximum residual/violation at which stagnation early-exit is permitted
 
     bool record_violation_history;
     std::vector<double> violation_history;
     std::vector<double> dlambda_history;
 };
+
+CH_CLASS_VERSION(ChIterativeSolverVI, 1)
 
 /// @} chrono_solver
 
