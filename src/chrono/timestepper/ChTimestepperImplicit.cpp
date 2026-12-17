@@ -116,10 +116,14 @@ void ChTimestepperImplicit::Advance(double dt) {
     num_step_setups = 0;
     num_step_solves = 0;
 
-    // If the integrable object was modified, force a call to the solver's Setup, including the analyze phase.
-    // Otherwise, keep any pending request for an analyze phase (e.g., at the first step). Integrators clear the request
-    // after their first call to the solver's Setup.
-    if (GetIntegrable()->StateModified()) {
+    // If the integrable object was modified, or if the active variable or constraint count changed
+    // (for example when a link is enabled or disabled via SetDisabled), force a call to the solver's
+    // Setup including the analyze phase so a cached factorization of the previous dimension is never reused.
+    // Otherwise, keep any pending request for an analyze phase (e.g., at the first step). Integrators
+    // clear the request after their first call to the solver's Setup.
+    const auto nv_cur = static_cast<Eigen::Index>(GetIntegrable()->GetNumCoordsVelLevel());
+    const auto nc_cur = static_cast<Eigen::Index>(GetIntegrable()->GetNumConstraints());
+    if (GetIntegrable()->StateModified() || R.size() != nv_cur || Qc.size() != nc_cur) {
         call_setup = true;
         call_analyze = true;
         if (verbose)

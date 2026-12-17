@@ -22,6 +22,7 @@
 #include <memory>
 
 #include "chrono/physics/ChBody.h"
+#include "chrono/physics/ChLinkLock.h"
 #include "chrono/physics/ChLoad.h"
 #include "chrono/physics/ChLoadContainer.h"
 #include "chrono/physics/ChSystemNSC.h"
@@ -291,4 +292,58 @@ TEST(ChTimestepperImplicitStepControl, refreshes_jacobian_when_step_size_changes
     EXPECT_EQ(hht->GetNumStepSetupCalls(), 1u);
     sys.DoStepDynamics(2e-3);  // subsequent dt change with NEVER does not re-evaluate Jacobian
     EXPECT_EQ(hht->GetNumStepSetupCalls(), 0u);
+}
+
+TEST(ChTimestepperImplicitStepControl, rebuilds_jacobian_when_constraint_count_changes) {
+    ChSystemSMC sys;
+    sys.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
+    sys.SetSolver(chrono_types::make_shared<ChSolverSparseQR>());
+
+    auto euler = chrono_types::make_shared<ChTimestepperEulerImplicit>(&sys);
+    euler->SetJacobianUpdateMethod(ChTimestepperImplicit::JacobianUpdate::AUTOMATIC);
+    euler->SetMaxIters(10);
+    euler->SetAbsTolerances(1e-10);
+    sys.SetTimestepper(euler);
+
+    auto ground = chrono_types::make_shared<ChBody>();
+    ground->SetFixed(true);
+    sys.AddBody(ground);
+
+    auto body = chrono_types::make_shared<ChBody>();
+    body->SetMass(1.0);
+    body->SetPos(ChVector3d(0.0, 0.0, 0.0));
+    sys.AddBody(body);
+
+    // Prismatic guide starts active (5 constraints); lock link starts disabled and activates mid-run (+1 constraint).
+    auto guide = chrono_types::make_shared<ChLinkLockPrismatic>();
+    guide->Initialize(body, ground, ChFrame<>(VNULL, QUNIT));
+    sys.AddLink(guide);
+
+    auto lock = chrono_types::make_shared<ChLinkLockLock>();
+    lock->Initialize(body, ground, ChFrame<>(VNULL, QUNIT));
+    lock->SetDisabled(true);
+    sys.AddLink(lock);
+
+    const double dt = 1e-3;
+    for (int step = 0; step < 5; ++step) {
+        sys.DoStepDynamics(dt);
+        EXPECT_EQ(euler->GetNumTerminated(), 0u);
+    }
+    EXPECT_EQ(euler->GetNumStepSetupCalls(), 0u);
+
+    // Swap links at constant dt so the active constraint count increases from 5 to 6 without StateModified().
+    guide->SetDisabled(true);
+    lock->SetDisabled(false);
+
+    sys.DoStepDynamics(dt);
+    EXPECT_GE(euler->GetNumStepSetupCalls(), 1u);
+    EXPECT_EQ(euler->GetNumTerminated(), 0u);
+    EXPECT_LE(euler->GetNumStepIterations(), 3u);
+    EXPECT_NEAR(body->GetPos().Length(), 0.0, 1e-9);
+
+    // One step later the locked body is at rest at the lock origin with no further Setup required.
+    sys.DoStepDynamics(dt);
+    EXPECT_EQ(euler->GetNumStepSetupCalls(), 0u);
+    EXPECT_EQ(euler->GetNumTerminated(), 0u);
+    EXPECT_NEAR(body->GetPosDt().Length(), 0.0, 1e-6);
 }
