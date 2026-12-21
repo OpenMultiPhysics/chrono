@@ -11,6 +11,7 @@ if(CH_ENABLE_MODULE_FEA)
         utest_MOD_rigid_motion
         utest_MOD_section_forces
         utest_MOD_slewing_beam
+        utest_MOD_solid_cms
     )
 endif()
 
