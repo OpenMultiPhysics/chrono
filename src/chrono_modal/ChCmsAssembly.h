@@ -45,18 +45,17 @@ namespace modal {
 ///
 /// Supported items:
 ///
-/// The modal reduction (and the simulation of the reduced assembly) assumes that the velocity-level coordinates of
-/// every boundary and internal item come in groups of 6: 3 translational coordinates (expressed in the absolute frame)
-/// followed by 3 rotational coordinates (expressed in the local frame of the item). This holds for:
+/// The modal reduction (and the simulation of the reduced assembly) supports both 6-DOF frame items (7 position-level
+/// and 6 velocity-level coordinates: 3 absolute translational followed by 3 local rotational) and 3-DOF translational
+/// nodes (3 position-level and 3 velocity-level absolute translational coordinates), including mixed assemblies. This
+/// holds for:
 /// - rigid bodies (ChBody and derived classes);
-/// - FEA meshes with ChNodeFEAxyzrot nodes only (e.g., Euler, IGA, or Tapered Timoshenko beams; Reissner shells);
+/// - FEA meshes with ChNodeFEAxyzrot and/or ChNodeFEAxyz nodes (e.g., beams, shells, tetrahedra, hexahedra);
 /// - links and other items without states of their own (e.g., ChLinkMate, ChLinkLock joints, loads).
 ///
-/// Items with a different layout of velocity-level coordinates are *not* supported in a modal reduction, neither as
-/// boundary nor as internal items. These include FEA meshes with ChNodeFEAxyz nodes (3 coordinates), ChNodeFEAxyzD,
-/// ChNodeFEAxyzDD, or ChNodeFEAxyzDDD nodes (ANCF cables, beams, and shells), ChNodeFEAxyzP or ChNodeFEAcurv nodes,
-/// shafts (ChShaft), and links with internal states (e.g., motors with internal shafts). Such items are not detected
-/// and lead to incorrect results.
+/// Items with other velocity-level coordinate layouts (e.g., ChNodeFEAxyzD, ChNodeFEAxyzDD, ChNodeFEAxyzDDD,
+/// ChNodeFEAxyzP, ChNodeFEAcurv, ChShaft, or links with internal states) are *not* supported in a modal reduction,
+/// neither as boundary nor as internal items.
 ///
 /// These restrictions do not apply to the modal analysis of an assembly in its full (unreduced) state.
 ///
@@ -572,7 +571,8 @@ class ChApiModal ChCmsAssembly : public ChAssembly {
     ChVectorDynamic<> TransformAbsToCorotational(const ChVectorDynamic<>& v_W);
 
     /// Get the initial position of an item in F0 and the rotation matrix from F0 to the initial frame of the item.
-    /// Items are numbered as their groups of 6 velocity-level coordinates, boundary items first.
+    /// Items are numbered across boundary items first, then internal items, following the offset vectors built in
+    /// Setup(). For 3-DOF translational nodes (without rotation coordinates), rot_F0 is set to the identity.
     void GetInitialItemFrame(unsigned int item, ChVector3d& pos_F0, ChMatrix33<>& rot_F0) const;
 
     /// Compute the inertia invariants of the quadratic velocity terms of the inertial forces.
@@ -725,6 +725,14 @@ class ChApiModal ChCmsAssembly : public ChAssembly {
     bool m_modal_automatic_gravity = true;  ///< enable the automatic gravity load in the modal reduced state
 
     double m_scaling_factor_CqI = 1.0;  ///< scaling factor on the internal part of Cq, to improve the numerical stability
+
+    // Per-item coordinate offsets (with trailing sentinel equal to total block size) relative to the start of the
+    // boundary and internal state blocks. Supports 3-DOF translational nodes (pos=3, vel=3) and 6-DOF frame items
+    // (pos=7, vel=6) as well as mixed assemblies.
+    std::vector<unsigned int> m_bnd_pos_off;
+    std::vector<unsigned int> m_bnd_vel_off;
+    std::vector<unsigned int> m_int_pos_off;
+    std::vector<unsigned int> m_int_vel_off;
 
     // Statistics:
 
