@@ -28,9 +28,10 @@ class ChApi ChBeamSectionEuler : public ChBeamSection {
   public:
     /// Construct an Euler beam section with default properties.
     ChBeamSectionEuler()
-        : rdamping_beta(0.01),      ///< default Rayleigh beta damping
-          rdamping_alpha(0),        ///< default Rayleigh alpha damping
-          JzzJyy_factor(1.0 / 500)  ///< default small rotational inertia of section on Y and Z to avoid singular mass
+        : rdamping_beta(0.01),               ///< default Rayleigh beta damping
+          rdamping_alpha(0),                 ///< default Rayleigh alpha damping
+          JzzJyy_factor(1.0 / 500.0),        ///< default artificial Y/Z inertia factor (for lumped mass matrix)
+          use_consistent_mass_matrix(false)  ///< use lumped nodal mass matrix by default
     {}
     virtual ~ChBeamSectionEuler() {}
 
@@ -122,12 +123,18 @@ class ChApi ChBeamSectionEuler : public ChBeamSection {
     );
 
     /// The Euler beam model has no rotational inertia per each section, assuming mass is concentrated on
-    /// the centerline. However this creates a singular mass matrix, that might end in problems when doing modal
-    /// analysis etc. A solution is to force Jyy and Jzz inertias per unit lengths to be a percent of the mass per unit
-    /// length. By default it is 1/500. Use this function to set such factor. You can also turn it to zero. Note that
-    /// the effect becomes negligible anyway for finer meshing.
+    /// the centerline. When using a lumped mass matrix, this creates a singular mass matrix unless a small
+    /// artificial rotational inertia Jyy = Jzz = JzzJyy_factor * mu is added (with units of length^2).
+    /// By default this factor is 1/500 to match the nodal lumped mass matrix default.
+    /// This factor is applied only to the lumped mass matrix path (when SetConsistentMassMatrix(false) is set)
+    /// and to direct calls to ComputeInertiaMatrix().
     void SetArtificialJyyJzzFactor(double mf) { JzzJyy_factor = mf; }
-    double GetArtificialJyyJzzFactor() { return JzzJyy_factor; }
+    double GetArtificialJyyJzzFactor() const { return JzzJyy_factor; }
+
+    /// Enable or disable the 12x12 consistent cubic-Hermitian mass matrix in ChElementBeamEuler.
+    /// When false, the element uses the nodal lumped mass matrix. Default: false.
+    void SetConsistentMassMatrix(bool flag) { use_consistent_mass_matrix = flag; }
+    bool GetConsistentMassMatrix() const { return use_consistent_mass_matrix; }
 
     // DAMPING INTERFACE
 
@@ -167,6 +174,7 @@ class ChApi ChBeamSectionEuler : public ChBeamSection {
     double rdamping_beta;
     double rdamping_alpha;
     double JzzJyy_factor;
+    bool use_consistent_mass_matrix;
 };
 
 /// Basic section of an Euler-Bernoulli beam in 3D.

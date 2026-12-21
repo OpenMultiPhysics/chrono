@@ -14,12 +14,174 @@
 
 // #define BEAM_VERBOSE
 
+#include <algorithm>
 #include <cmath>
 
 #include "chrono/fea/ChElementBeamEuler.h"
 
 namespace chrono {
 namespace fea {
+
+namespace {
+
+// Assemble the 12x12 consistent mass matrix in the element's local frame
+// (DOFs: [uxA, uyA, uzA, rxA, ryA, rzA, uxB, uyB, uzB, rxB, ryB, rzB]).
+// Uses Chrono's right-handed bending sign conventions: rz = +duy/dx, ry = -duz/dx.
+void ComputeConsistentMassMatrixLocal(ChElementBeamEuler& elem, ChBeamSectionEuler& section, double L, ChMatrixNM<double, 12, 12>& Mloc) {
+    Mloc.setZero();
+    if (L <= 0.0)
+        return;
+
+    ChMatrixNM<double, 6, 6> sectional_mass;
+    section.ComputeInertiaMatrix(sectional_mass);
+
+    // Strip any artificial lumped-mass rotational inertia regularization; the consistent mass matrix is already SPD.
+    const double mu = sectional_mass(0, 0);
+    const double artificial_j = section.GetArtificialJyyJzzFactor() * mu;
+    sectional_mass(4, 4) = std::max(0.0, sectional_mass(4, 4) - artificial_j);
+    sectional_mass(5, 5) = std::max(0.0, sectional_mass(5, 5) - artificial_j);
+
+    // If the center of mass is offset from the centerline (or other translation-rotation coupling is present),
+    // integrate S(eta)^T * M_sec * S(eta) * (L/2) exactly using 4-point Gauss-Legendre quadrature
+    // (exact up to degree 7; products of cubic Hermite shape functions have degree at most 6).
+    const bool has_offset_coupling = !sectional_mass.block<3, 3>(0, 3).isZero(0.0) || sectional_mass(0, 1) != 0.0 || sectional_mass(0, 2) != 0.0 || sectional_mass(1, 2) != 0.0 ||
+                                     sectional_mass(3, 4) != 0.0 || sectional_mass(3, 5) != 0.0;
+    if (has_offset_coupling) {
+        static constexpr double gp[4] = {
+            -0.8611363115940526,
+            -0.3399810435848563,
+            0.3399810435848563,
+            0.8611363115940526,
+        };
+        static constexpr double gw[4] = {
+            0.3478548451374538,
+            0.6521451548625461,
+            0.6521451548625461,
+            0.3478548451374538,
+        };
+
+        ChElementBeamEuler::ShapeVector N;
+        ChMatrixNM<double, 6, 12> S;
+        for (int g = 0; g < 4; ++g) {
+            elem.ShapeFunctions(N, gp[g]);
+            S.setZero();
+            // u_x, u_y, u_z
+            S(0, 0) = N(0);
+            S(0, 6) = N(3);
+            S(1, 1) = N(1);
+            S(1, 5) = N(2);
+            S(1, 7) = N(4);
+            S(1, 11) = N(5);
+            S(2, 1) = 0.0;
+            S(2, 2) = N(1);
+            S(2, 4) = -N(2);
+            S(2, 8) = N(4);
+            S(2, 10) = -N(5);
+            // theta_x, theta_y = -du_z/dx, theta_z = +du_y/dx
+            S(3, 3) = N(0);
+            S(3, 9) = N(3);
+            S(4, 2) = -N(6);
+            S(4, 4) = N(8);
+            S(4, 8) = -N(7);
+            S(4, 10) = N(9);
+            S(5, 1) = N(6);
+            S(5, 5) = N(8);
+            S(5, 7) = N(7);
+            S(5, 11) = N(9);
+            Mloc.noalias() += (0.5 * L * gw[g]) * (S.transpose() * sectional_mass * S);
+        }
+        return;
+    }
+
+    const double L2 = L * L;
+    const double Jxx = sectional_mass(3, 3);
+    const double Jyy = sectional_mass(4, 4);
+    const double Jzz = sectional_mass(5, 5);
+    const double m45 = sectional_mass(4, 5);
+
+    // Linear axial (0, 6) and torsional (3, 9) consistent mass: (rho*A*L/6)*[2,1;1,2], (rho*Jx*L/6)*[2,1;1,2].
+    const double a_scale = mu * L / 6.0;
+    Mloc(0, 0) = 2.0 * a_scale;
+    Mloc(6, 6) = 2.0 * a_scale;
+    Mloc(0, 6) = a_scale;
+    Mloc(6, 0) = a_scale;
+
+    const double t_scale = Jxx * L / 6.0;
+    Mloc(3, 3) = 2.0 * t_scale;
+    Mloc(9, 9) = 2.0 * t_scale;
+    Mloc(3, 9) = t_scale;
+    Mloc(9, 3) = t_scale;
+
+    // Cubic-Hermitian translational bending mass.
+    const double c = mu * L / 420.0;
+    const double c156 = 156.0 * c;
+    const double c54 = 54.0 * c;
+    const double c22L = 22.0 * L * c;
+    const double c13L = 13.0 * L * c;
+    const double c4L2 = 4.0 * L2 * c;
+    const double c3L2 = 3.0 * L2 * c;
+
+    // xy bending plane (uyA, rzA, uyB, rzB) = (1, 5, 7, 11), with rz = +duy/dx.
+    Mloc(1, 1) = c156;
+    Mloc(1, 5) = c22L;
+    Mloc(1, 7) = c54;
+    Mloc(1, 11) = -c13L;
+    Mloc(5, 5) = c4L2;
+    Mloc(5, 7) = c13L;
+    Mloc(5, 11) = -c3L2;
+    Mloc(7, 7) = c156;
+    Mloc(7, 11) = -c22L;
+    Mloc(11, 11) = c4L2;
+
+    // xz bending plane (uzA, ryA, uzB, ryB) = (2, 4, 8, 10), with ry = -duz/dx.
+    Mloc(2, 2) = c156;
+    Mloc(2, 4) = -c22L;
+    Mloc(2, 8) = c54;
+    Mloc(2, 10) = c13L;
+    Mloc(4, 4) = c4L2;
+    Mloc(4, 8) = -c13L;
+    Mloc(4, 10) = -c3L2;
+    Mloc(8, 8) = c156;
+    Mloc(8, 10) = c22L;
+    Mloc(10, 10) = c4L2;
+
+    // Physical section rotary inertia (nonzero for Rayleigh sections).
+    if (Jyy != 0.0 || Jzz != 0.0 || m45 != 0.0) {
+        const double inv30L = 1.0 / (30.0 * L);
+        const double G[4][4] = {
+            {36.0 * inv30L, 3.0 * L * inv30L, -36.0 * inv30L, 3.0 * L * inv30L},
+            {3.0 * L * inv30L, 4.0 * L2 * inv30L, -3.0 * L * inv30L, -L2 * inv30L},
+            {-36.0 * inv30L, -3.0 * L * inv30L, 36.0 * inv30L, -3.0 * L * inv30L},
+            {3.0 * L * inv30L, -L2 * inv30L, -3.0 * L * inv30L, 4.0 * L2 * inv30L},
+        };
+        static constexpr int iy[4] = {1, 5, 7, 11};
+        static constexpr int iz[4] = {2, 4, 8, 10};
+        static constexpr double sy[4] = {-1.0, 1.0, -1.0, 1.0};
+
+        for (int i = 0; i < 4; ++i) {
+            for (int j = i; j < 4; ++j) {
+                Mloc(iy[i], iy[j]) += Jzz * G[i][j];
+                Mloc(iz[i], iz[j]) += Jyy * sy[i] * sy[j] * G[i][j];
+            }
+        }
+        if (m45 != 0.0) {
+            for (int i = 0; i < 4; ++i) {
+                for (int j = 0; j < 4; ++j) {
+                    const double val = m45 * sy[i] * G[i][j];
+                    Mloc(iz[i], iy[j]) += val;
+                    Mloc(iy[j], iz[i]) += val;
+                }
+            }
+        }
+    }
+
+    // Symmetrize upper triangle to lower triangle.
+    for (int r = 0; r < 12; ++r)
+        for (int k = r + 1; k < 12; ++k)
+            Mloc(k, r) = Mloc(r, k);
+}
+
+}  // namespace
 
 ChElementBeamEuler::ChElementBeamEuler()
     : q_refrotA(QUNIT),
@@ -664,54 +826,51 @@ void ChElementBeamEuler::ComputeKRMmatricesGlobal(ChMatrixRef H, double Kfactor,
     //
 
     if (Mfactor || (Rfactor && section->GetRayleighDampingAlpha())) {
-        ChMatrixDynamic<> Mloc(12, 12);
-        Mloc.setZero();
-        ChMatrix33<> Mxw;
+        // Rayleigh damping (mass proportional part) [Rm] = alpha*[M], so H += km*[M] + rf*[Rm] = (km + rf*alpha)*[M]
+        const double m_scale = Mfactor + Rfactor * section->GetRayleighDampingAlpha();
 
-        //
-        // "lumped" M mass matrix
-        //
-        ChMatrixNM<double, 6, 6> sectional_mass;
-        section->ComputeInertiaMatrix(sectional_mass);
+        if (section->GetConsistentMassMatrix()) {
+            ChMatrixNM<double, 12, 12> Mloc;
+            ComputeConsistentMassMatrixLocal(*this, *section, length, Mloc);
+            Mloc *= m_scale;
 
-        // Rayleigh damping (stiffness proportional part)  [Rm] = alpha*[M] , so H += km*[M]+rf*[Rm]  H +=
-        // (km+rf*alpha)*[M]
+            ChMatrix33<> Atoabs(q_element_abs_rot);
+            ChMatrix33<> AtolocwelA(GetNodeA()->Frame().GetRot().GetConjugate() * q_element_abs_rot);
+            ChMatrix33<> AtolocwelB(GetNodeB()->Frame().GetRot().GetConjugate() * q_element_abs_rot);
+            std::vector<ChMatrix33<>*> R = {&Atoabs, &AtolocwelA, &Atoabs, &AtolocwelB};
 
-        double node_multiplier_fact = 0.5 * length * (Mfactor + Rfactor * section->GetRayleighDampingAlpha());
-        for (int i = 0; i < nodes.size(); ++i) {
-            int stride = i * 6;
-            // if there is no mass center offset, the upper right and lower left blocks need not be rotated,
-            // hence it can be the simple (constant) expression
-            //   Mloc.block<6, 6>(stride, stride) += sectional_mass * node_multiplier_fact;
-            // but the more general case needs the rotations, hence:
-            Mloc.block<3, 3>(stride, stride) += sectional_mass.block<3, 3>(0, 0) * node_multiplier_fact;
-            Mloc.block<3, 3>(stride + 3, stride + 3) += sectional_mass.block<3, 3>(3, 3) * node_multiplier_fact;
-            Mxw = nodes[i]->GetRotMat() * sectional_mass.block<3, 3>(0, 3) * node_multiplier_fact;
-            Mloc.block<3, 3>(stride, stride + 3) += Mxw;
-            Mloc.block<3, 3>(stride + 3, stride) += Mxw.transpose();
+            ChMatrixNM<double, 12, 12> CM;
+            ChMatrixNM<double, 12, 12> CMCt;
+            ChMatrixCorotation::ComputeCK(Mloc, R, 4, CM);
+            ChMatrixCorotation::ComputeKCt(CM, R, 4, CMCt);
+
+            CMCt = 0.5 * (CMCt + CMCt.transpose()).eval();
+            H.block<12, 12>(0, 0) += CMCt;
+        } else {
+            ChMatrixDynamic<> Mloc(12, 12);
+            Mloc.setZero();
+            ChMatrix33<> Mxw;
+
+            // "lumped" M mass matrix
+            ChMatrixNM<double, 6, 6> sectional_mass;
+            section->ComputeInertiaMatrix(sectional_mass);
+
+            double node_multiplier_fact = 0.5 * length * m_scale;
+            for (int i = 0; i < nodes.size(); ++i) {
+                int stride = i * 6;
+                // if there is no mass center offset, the upper right and lower left blocks need not be rotated,
+                // hence it can be the simple (constant) expression
+                //   Mloc.block<6, 6>(stride, stride) += sectional_mass * node_multiplier_fact;
+                // but the more general case needs the rotations, hence:
+                Mloc.block<3, 3>(stride, stride) += sectional_mass.block<3, 3>(0, 0) * node_multiplier_fact;
+                Mloc.block<3, 3>(stride + 3, stride + 3) += sectional_mass.block<3, 3>(3, 3) * node_multiplier_fact;
+                Mxw = nodes[i]->GetRotMat() * sectional_mass.block<3, 3>(0, 3) * node_multiplier_fact;
+                Mloc.block<3, 3>(stride, stride + 3) += Mxw;
+                Mloc.block<3, 3>(stride + 3, stride) += Mxw.transpose();
+            }
+
+            H.block(0, 0, 12, 12) += Mloc;
         }
-
-        /* The following would be needed if consistent mass matrix is used, but...
-        ChMatrix33<> Atoabs(q_element_abs_rot);
-        ChMatrix33<> AtolocwelA(GetNodeA()->Frame().GetRot().GetConjugate() % q_element_abs_rot);
-        ChMatrix33<> AtolocwelB(GetNodeB()->Frame().GetRot().GetConjugate() % q_element_abs_rot);
-        std::vector< ChMatrix33<>* > R;
-        R.push_back(&Atoabs);
-        R.push_back(&AtolocwelA);
-        R.push_back(&Atoabs);
-        R.push_back(&AtolocwelB);
-
-        ChMatrixCorotation::ComputeCK(Mloc, R, 4, CK);
-        ChMatrixCorotation::ComputeKCt(CK, R, 4, CKCt);
-
-        H.block(0,0,12,12) += CKCt;
-        */
-
-        // ..rather do this because lumped mass matrix does not need rotation transf.
-        H.block(0, 0, 12, 12) += Mloc;
-
-        //// TODO better per-node lumping, or 4x4 consistent mass matrices, maybe with integration if not uniform
-        // materials.
     }
 }
 
@@ -737,22 +896,27 @@ void ChElementBeamEuler::ComputeInternalForces(ChVectorDynamic<>& Fi) {
 
     // Rayleigh damping - mass proportional
     if (section->GetRayleighDampingAlpha()) {
-        ChMatrixDynamic<> Mloc(12, 12);
-        Mloc.setZero();
-        ChMatrix33<> Mxw;
+        if (section->GetConsistentMassMatrix()) {
+            ChMatrixNM<double, 12, 12> Mloc;
+            ComputeConsistentMassMatrixLocal(*this, *section, length, Mloc);
+            Fi_local += section->GetRayleighDampingAlpha() * (Mloc * displ_dt);
+        } else {
+            ChMatrixDynamic<> Mloc(12, 12);
+            Mloc.setZero();
 
-        // the "lumped" M mass matrix must be computed
-        ChMatrixNM<double, 6, 6> sectional_mass;
-        section->ComputeInertiaMatrix(sectional_mass);
+            // the "lumped" M mass matrix must be computed
+            ChMatrixNM<double, 6, 6> sectional_mass;
+            section->ComputeInertiaMatrix(sectional_mass);
 
-        // Rayleigh damping (stiffness proportional part)  [Rm] = alpha*[M]
-        double node_multiplier_fact = 0.5 * length * (section->GetRayleighDampingAlpha());
-        for (int i = 0; i < nodes.size(); ++i) {
-            int stride = i * 6;
-            Mloc.block<6, 6>(stride, stride) += sectional_mass * node_multiplier_fact;
+            // Rayleigh damping (mass proportional part) [Rm] = alpha*[M]
+            double node_multiplier_fact = 0.5 * length * (section->GetRayleighDampingAlpha());
+            for (int i = 0; i < nodes.size(); ++i) {
+                int stride = i * 6;
+                Mloc.block<6, 6>(stride, stride) += sectional_mass * node_multiplier_fact;
+            }
+            FiR_local = Mloc * displ_dt;
+            Fi_local += FiR_local;
         }
-        FiR_local = Mloc * displ_dt;
-        Fi_local += FiR_local;
     }
 
     Fi_local *= -1.0;
