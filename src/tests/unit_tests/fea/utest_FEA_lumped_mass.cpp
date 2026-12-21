@@ -212,8 +212,9 @@ TEST(LumpedMass, DiagonalMassUnchanged) {
     tetra->SetMaterial(material);
     mesh->AddElement(tetra);
 
-    // Euler beam: diagonal mass matrix, with rotational inertia
+    // Euler beam (lumped mass mode): diagonal mass matrix, with rotational inertia
     auto section = chrono_types::make_shared<ChBeamSectionEulerEasyRectangular>(0.02, 0.03, 7e10, 2.7e10, rho);
+    section->SetConsistentMassMatrix(false);
     auto bnodeA = chrono_types::make_shared<ChNodeFEAxyzrot>(ChFrame<>(ChVector3d(2, 0, 0)));
     auto bnodeB = chrono_types::make_shared<ChNodeFEAxyzrot>(ChFrame<>(ChVector3d(2.4, 0.3, 0)));
     mesh->AddNode(bnodeA);

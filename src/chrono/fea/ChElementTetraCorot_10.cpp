@@ -12,10 +12,86 @@
 // Authors: Alessandro Tasora, Radu Serban
 // =============================================================================
 
+#include <array>
+#include <cmath>
+
 #include "chrono/fea/ChElementTetraCorot_10.h"
 
 namespace chrono {
 namespace fea {
+
+namespace {
+
+// HRZ (Hinton-Rock-Zienkiewicz) positive-diagonal nodal mass lumping for a 10-node quadratic tetrahedron.
+// Integrates d_i = int N_i^2 |det(J)| dV using a 3x3x3 conical Gauss-Jacobi rule on the reference tetrahedron
+// (all strictly positive weights, exact through polynomial degree 5) and rescales so sum(m_i) == total_mass.
+// For a straight-edged tetrahedron this yields corner:mid-edge weights 6:32 (1/36 and 4/27).
+void ComputeHRZNodalMasses(const std::vector<std::shared_ptr<ChNodeFEAxyz>>& nodes, double total_mass, std::array<double, 10>& nodal_masses) {
+    // 1D Gauss-Jacobi rules on [0, 1] for weights (1-r)^2, (1-s), and 1.
+    static constexpr double xr[3] = {0.072994024073149755, 0.34700376603835187, 0.70500220988849838};
+    static constexpr double wr[3] = {0.15713636106488663, 0.14624626925986597, 0.029950703008580711};
+    static constexpr double xs[3] = {0.088587959512703984, 0.40946686444073471, 0.787659461760847};
+    static constexpr double ws[3] = {0.20093191373895974, 0.22924110635958611, 0.069826979901454159};
+    static constexpr double xt[3] = {0.1127016653792583, 0.5, 0.8872983346207417};
+    static constexpr double wt[3] = {0.27777777777777768, 0.44444444444444464, 0.27777777777777768};
+
+    ChVector3d x0[10];
+    for (int i = 0; i < 10; ++i)
+        x0[i] = nodes[i]->GetX0();
+
+    std::array<double, 10> diag{};
+    ChMatrixNM<double, 4, 4> J;
+    J.row(0).setConstant(1.0);
+
+    for (int ir = 0; ir < 3; ++ir) {
+        const double r = xr[ir];
+        const double omr = 1.0 - r;
+        for (int is = 0; is < 3; ++is) {
+            const double s = xs[is];
+            const double oms = 1.0 - s;
+            for (int it = 0; it < 3; ++it) {
+                const double t = xt[it];
+                const double z2 = r;
+                const double z3 = omr * s;
+                const double z4 = omr * oms * t;
+                const double z1 = 1.0 - z2 - z3 - z4;
+                const double w = wr[ir] * ws[is] * wt[it];
+
+                // Jacobian matrix matching ChElementTetraCorot_10::ComputeJacobian.
+                const ChVector3d dx0 = 4.0 * (x0[0] * (z1 - 0.25) + x0[4] * z2 + x0[6] * z3 + x0[7] * z4);
+                const ChVector3d dx1 = 4.0 * (x0[4] * z1 + x0[1] * (z2 - 0.25) + x0[5] * z3 + x0[8] * z4);
+                const ChVector3d dx2 = 4.0 * (x0[6] * z1 + x0[5] * z2 + x0[2] * (z3 - 0.25) + x0[9] * z4);
+                const ChVector3d dx3 = 4.0 * (x0[7] * z1 + x0[8] * z2 + x0[9] * z3 + x0[3] * (z4 - 0.25));
+                J.block<3, 1>(1, 0) = dx0.eigen();
+                J.block<3, 1>(1, 1) = dx1.eigen();
+                J.block<3, 1>(1, 2) = dx2.eigen();
+                J.block<3, 1>(1, 3) = dx3.eigen();
+                const double wJ = w * std::abs(J.determinant());
+
+                const double N[10] = {
+                    z1 * (2.0 * z1 - 1.0), z2 * (2.0 * z2 - 1.0), z3 * (2.0 * z3 - 1.0), z4 * (2.0 * z4 - 1.0), 4.0 * z1 * z2,
+                    4.0 * z2 * z3,         4.0 * z3 * z1,         4.0 * z1 * z4,         4.0 * z2 * z4,         4.0 * z3 * z4,
+                };
+                for (int i = 0; i < 10; ++i)
+                    diag[i] += wJ * N[i] * N[i];
+            }
+        }
+    }
+
+    double sum_diag = 0.0;
+    for (int i = 0; i < 10; ++i)
+        sum_diag += diag[i];
+
+    if (sum_diag > 0.0) {
+        const double scale = total_mass / sum_diag;
+        for (int i = 0; i < 10; ++i)
+            nodal_masses[i] = scale * diag[i];
+    } else {
+        nodal_masses.fill(total_mass / 10.0);
+    }
+}
+
+}  // namespace
 
 ChElementTetraCorot_10::ChElementTetraCorot_10() : Volume(0) {
     nodes.resize(10);
@@ -555,16 +631,19 @@ void ChElementTetraCorot_10::ComputeKRMmatricesGlobal(ChMatrixRef H, double Kfac
         H.setZero();
     }
 
-    // For M mass matrix:
+    // For M mass matrix (HRZ positive-diagonal lumping):
     double amfactor = Mfactor + Rfactor * this->GetMaterial()->GetRayleighDampingAlpha();
     if (amfactor != 0.0) {
-        double lumped_node_mass = (this->GetVolume() * this->Material->GetDensity()) / (double)this->GetNumNodes();
-        double diag_mass = amfactor * lumped_node_mass;
-        for (unsigned int id = 0; id < GetNumCoordsPosLevel(); id++) {
-            H(id, id) += diag_mass;
+        const double total_mass = this->GetVolume() * this->Material->GetDensity();
+        std::array<double, 10> nodal_masses;
+        ComputeHRZNodalMasses(nodes, total_mass, nodal_masses);
+        for (unsigned int in = 0; in < 10; ++in) {
+            const double diag_mass = amfactor * nodal_masses[in];
+            H(3 * in + 0, 3 * in + 0) += diag_mass;
+            H(3 * in + 1, 3 * in + 1) += diag_mass;
+            H(3 * in + 2, 3 * in + 2) += diag_mass;
         }
     }
-    //// TODO  better per-node lumping, or 30x30 consistent mass matrix.
 }
 
 void ChElementTetraCorot_10::ComputeInternalForces(ChVectorDynamic<>& Fi) {
@@ -589,9 +668,16 @@ void ChElementTetraCorot_10::ComputeInternalForces(ChVectorDynamic<>& Fi) {
     displ.segment(24, 3) = A.transpose() * nodes[8]->pos_dt.eigen();
     displ.segment(27, 3) = A.transpose() * nodes[9]->pos_dt.eigen();
 
-    double lumped_node_mass = (GetVolume() * Material->GetDensity()) / GetNumNodes();
-    ChVectorDynamic<> FiR_local = Material->GetRayleighDampingBeta() * StiffnessMatrix * displ + (lumped_node_mass * Material->GetRayleighDampingAlpha()) * displ;
-    //// TODO  better per-node lumping, or 12x12 consistent mass matrix.
+    ChVectorDynamic<> FiR_local = Material->GetRayleighDampingBeta() * StiffnessMatrix * displ;
+    const double rayleigh_alpha = Material->GetRayleighDampingAlpha();
+    if (rayleigh_alpha != 0.0) {
+        const double total_mass = GetVolume() * Material->GetDensity();
+        std::array<double, 10> nodal_masses;
+        ComputeHRZNodalMasses(nodes, total_mass, nodal_masses);
+        for (unsigned int in = 0; in < 10; ++in) {
+            FiR_local.segment(3 * in, 3) += (rayleigh_alpha * nodal_masses[in]) * displ.segment(3 * in, 3);
+        }
+    }
 
     FiK_local += FiR_local;
     FiK_local *= -1.0;

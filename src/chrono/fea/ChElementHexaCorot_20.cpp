@@ -12,10 +12,161 @@
 // Authors: Andrea Favali, Alessandro Tasora, Radu Serban
 // =============================================================================
 
+#include <array>
+#include <cmath>
+
 #include "chrono/fea/ChElementHexaCorot_20.h"
 
 namespace chrono {
 namespace fea {
+
+namespace {
+
+// HRZ (Hinton-Rock-Zienkiewicz) positive-diagonal nodal mass lumping for a 20-node serendipity hexahedron.
+// Integrates d_i = int N_i^2 |det(J)| dV using 3x3x3 Gauss-Legendre quadrature (exact through degree 5 per axis,
+// independent of any reduced integration rule selected for stiffness) and rescales so sum(m_i) == total_mass.
+// For an affine brick this yields corner:mid-edge weights 7:16 (7/248 and 2/31).
+void ComputeHRZNodalMasses(const std::vector<std::shared_ptr<ChNodeFEAxyz>>& nodes, double total_mass, std::array<double, 20>& nodal_masses) {
+    static constexpr double gp[3] = {-0.7745966692414834, 0.0, 0.7745966692414834};
+    static constexpr double gw[3] = {5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0};
+
+    ChMatrixNM<double, 20, 3> X;
+    for (int i = 0; i < 20; ++i) {
+        const ChVector3d x0 = nodes[i]->GetX0();
+        X(i, 0) = x0.x();
+        X(i, 1) = x0.y();
+        X(i, 2) = x0.z();
+    }
+
+    std::array<double, 20> diag{};
+    ChMatrixNM<double, 3, 20> dN;
+
+    for (int ir = 0; ir < 3; ++ir) {
+        const double r = gp[ir];
+        const double rm = 1.0 - r;
+        const double rp = 1.0 + r;
+        const double r2 = 1.0 - r * r;
+        for (int is = 0; is < 3; ++is) {
+            const double s = gp[is];
+            const double sm = 1.0 - s;
+            const double sp = 1.0 + s;
+            const double s2 = 1.0 - s * s;
+            for (int it = 0; it < 3; ++it) {
+                const double t = gp[it];
+                const double tm = 1.0 - t;
+                const double tp = 1.0 + t;
+                const double t2 = 1.0 - t * t;
+                const double w = gw[ir] * gw[is] * gw[it];
+
+                // Shape function derivatives matching ChElementHexaCorot_20::ComputeJacobian.
+                dN(0, 0) = -sm * tm * (-1.0 - 2.0 * r - s - t) / 8.0;
+                dN(0, 1) = sm * tm * (-1.0 + 2.0 * r - s - t) / 8.0;
+                dN(0, 2) = sp * tm * (-1.0 + 2.0 * r + s - t) / 8.0;
+                dN(0, 3) = -sp * tm * (-1.0 - 2.0 * r + s - t) / 8.0;
+                dN(0, 4) = -sm * tp * (-1.0 - 2.0 * r - s + t) / 8.0;
+                dN(0, 5) = sm * tp * (-1.0 + 2.0 * r - s + t) / 8.0;
+                dN(0, 6) = sp * tp * (-1.0 + 2.0 * r + s + t) / 8.0;
+                dN(0, 7) = -sp * tp * (-1.0 - 2.0 * r + s + t) / 8.0;
+                dN(0, 8) = -0.5 * r * sm * tm;
+                dN(0, 9) = 0.25 * s2 * tm;
+                dN(0, 10) = -0.5 * r * sp * tm;
+                dN(0, 11) = -0.25 * s2 * tm;
+                dN(0, 12) = -0.5 * r * sm * tp;
+                dN(0, 13) = 0.25 * s2 * tp;
+                dN(0, 14) = -0.5 * r * sp * tp;
+                dN(0, 15) = -0.25 * s2 * tp;
+                dN(0, 16) = -0.25 * sm * t2;
+                dN(0, 17) = 0.25 * sm * t2;
+                dN(0, 18) = 0.25 * sp * t2;
+                dN(0, 19) = -0.25 * sp * t2;
+
+                dN(1, 0) = -rm * tm * (-1.0 - r - 2.0 * s - t) / 8.0;
+                dN(1, 1) = -rp * tm * (-1.0 + r - 2.0 * s - t) / 8.0;
+                dN(1, 2) = rp * tm * (-1.0 + r + 2.0 * s - t) / 8.0;
+                dN(1, 3) = rm * tm * (-1.0 - r + 2.0 * s - t) / 8.0;
+                dN(1, 4) = -rm * tp * (-1.0 - r - 2.0 * s + t) / 8.0;
+                dN(1, 5) = -rp * tp * (-1.0 + r - 2.0 * s + t) / 8.0;
+                dN(1, 6) = rp * tp * (-1.0 + r + 2.0 * s + t) / 8.0;
+                dN(1, 7) = rm * tp * (-1.0 - r + 2.0 * s + t) / 8.0;
+                dN(1, 8) = -0.25 * r2 * tm;
+                dN(1, 9) = -0.5 * s * rp * tm;
+                dN(1, 10) = 0.25 * r2 * tm;
+                dN(1, 11) = -0.5 * s * rm * tm;
+                dN(1, 12) = -0.25 * r2 * tp;
+                dN(1, 13) = -0.5 * s * rp * tp;
+                dN(1, 14) = 0.25 * r2 * tp;
+                dN(1, 15) = -0.5 * s * rm * tp;
+                dN(1, 16) = -0.25 * rm * t2;
+                dN(1, 17) = -0.25 * rp * t2;
+                dN(1, 18) = 0.25 * rp * t2;
+                dN(1, 19) = 0.25 * rm * t2;
+
+                dN(2, 0) = -rm * sm * (-1.0 - r - s - 2.0 * t) / 8.0;
+                dN(2, 1) = -rp * sm * (-1.0 + r - s - 2.0 * t) / 8.0;
+                dN(2, 2) = -rp * sp * (-1.0 + r + s - 2.0 * t) / 8.0;
+                dN(2, 3) = -rm * sp * (-1.0 - r + s - 2.0 * t) / 8.0;
+                dN(2, 4) = rm * sm * (-1.0 - r - s + 2.0 * t) / 8.0;
+                dN(2, 5) = rp * sm * (-1.0 + r - s + 2.0 * t) / 8.0;
+                dN(2, 6) = rp * sp * (-1.0 + r + s + 2.0 * t) / 8.0;
+                dN(2, 7) = rm * sp * (-1.0 - r + s + 2.0 * t) / 8.0;
+                dN(2, 8) = -0.25 * r2 * sm;
+                dN(2, 9) = -0.25 * rp * s2;
+                dN(2, 10) = -0.25 * r2 * sp;
+                dN(2, 11) = -0.25 * rm * s2;
+                dN(2, 12) = 0.25 * r2 * sm;
+                dN(2, 13) = 0.25 * rp * s2;
+                dN(2, 14) = 0.25 * r2 * sp;
+                dN(2, 15) = 0.25 * rm * s2;
+                dN(2, 16) = -0.5 * t * rm * sm;
+                dN(2, 17) = -0.5 * t * rp * sm;
+                dN(2, 18) = -0.5 * t * rp * sp;
+                dN(2, 19) = -0.5 * t * rm * sp;
+
+                const ChMatrix33<> J = dN * X;
+                const double wJ = w * std::abs(J.determinant());
+
+                const double N[20] = {
+                    0.125 * rm * sm * tm * (-r - s - t - 2.0),
+                    0.125 * rp * sm * tm * (r - s - t - 2.0),
+                    0.125 * rp * sp * tm * (r + s - t - 2.0),
+                    0.125 * rm * sp * tm * (-r + s - t - 2.0),
+                    0.125 * rm * sm * tp * (-r - s + t - 2.0),
+                    0.125 * rp * sm * tp * (r - s + t - 2.0),
+                    0.125 * rp * sp * tp * (r + s + t - 2.0),
+                    0.125 * rm * sp * tp * (-r + s + t - 2.0),
+                    0.25 * r2 * sm * tm,
+                    0.25 * s2 * rp * tm,
+                    0.25 * r2 * sp * tm,
+                    0.25 * s2 * rm * tm,
+                    0.25 * r2 * sm * tp,
+                    0.25 * s2 * rp * tp,
+                    0.25 * r2 * sp * tp,
+                    0.25 * s2 * rm * tp,
+                    0.25 * t2 * rm * sm,
+                    0.25 * t2 * rp * sm,
+                    0.25 * t2 * rp * sp,
+                    0.25 * t2 * rm * sp,
+                };
+                for (int i = 0; i < 20; ++i)
+                    diag[i] += wJ * N[i] * N[i];
+            }
+        }
+    }
+
+    double sum_diag = 0.0;
+    for (int i = 0; i < 20; ++i)
+        sum_diag += diag[i];
+
+    if (sum_diag > 0.0) {
+        const double scale = total_mass / sum_diag;
+        for (int i = 0; i < 20; ++i)
+            nodal_masses[i] = scale * diag[i];
+    } else {
+        nodal_masses.fill(total_mass / 20.0);
+    }
+}
+
+}  // namespace
 
 ChElementHexaCorot_20::ChElementHexaCorot_20() : ir(nullptr), Volume(0) {
     nodes.resize(20);
@@ -569,15 +720,19 @@ void ChElementHexaCorot_20::ComputeKRMmatricesGlobal(ChMatrixRef H, double Kfact
     double mkfactor = Kfactor + Rfactor * this->GetMaterial()->GetRayleighDampingBeta();
     H = mkfactor * CKCt;
 
-    // For M mass matrix:
-    if (Mfactor || (Rfactor && this->Material->GetRayleighDampingAlpha())) {
-        double lumped_node_mass = (this->Volume * this->Material->GetDensity()) / 20.0;
-        for (unsigned int id = 0; id < GetNumCoordsPosLevel(); id++) {
-            double amfactor = Mfactor + Rfactor * this->GetMaterial()->GetRayleighDampingAlpha();
-            H(id, id) += amfactor * lumped_node_mass;
+    // For M mass matrix (HRZ positive-diagonal lumping):
+    const double amfactor = Mfactor + Rfactor * this->Material->GetRayleighDampingAlpha();
+    if (amfactor != 0.0) {
+        const double total_mass = this->Volume * this->Material->GetDensity();
+        std::array<double, 20> nodal_masses;
+        ComputeHRZNodalMasses(nodes, total_mass, nodal_masses);
+        for (unsigned int in = 0; in < 20; ++in) {
+            const double diag_mass = amfactor * nodal_masses[in];
+            H(3 * in + 0, 3 * in + 0) += diag_mass;
+            H(3 * in + 1, 3 * in + 1) += diag_mass;
+            H(3 * in + 2, 3 * in + 2) += diag_mass;
         }
     }
-    //// TODO  better per-node lumping, or 12x12 consistent mass matrix.
 }
 
 void ChElementHexaCorot_20::ComputeInternalForces(ChVectorDynamic<>& Fi) {
@@ -593,13 +748,17 @@ void ChElementHexaCorot_20::ComputeInternalForces(ChVectorDynamic<>& Fi) {
     for (int in = 0; in < 20; ++in) {
         displ.segment(in * 3, 3) = (A.transpose() * nodes[in]->pos_dt).eigen();  // nodal speeds, local
     }
-    ChMatrixDynamic<> FiR_local = Material->GetRayleighDampingBeta() * StiffnessMatrix * displ;
+    ChVectorDynamic<> FiR_local = Material->GetRayleighDampingBeta() * StiffnessMatrix * displ;
 
-    double lumped_node_mass = (this->Volume * Material->GetDensity()) / 20.0;
-    displ *= (lumped_node_mass * Material->GetRayleighDampingAlpha());  // reuse 'displ' for performance
-    FiR_local += displ;
-
-    //// TODO  better per-node lumping, or 12x12 consistent mass matrix.
+    const double rayleigh_alpha = Material->GetRayleighDampingAlpha();
+    if (rayleigh_alpha != 0.0) {
+        const double total_mass = this->Volume * Material->GetDensity();
+        std::array<double, 20> nodal_masses;
+        ComputeHRZNodalMasses(nodes, total_mass, nodal_masses);
+        for (unsigned int in = 0; in < 20; ++in) {
+            FiR_local.segment(3 * in, 3) += (rayleigh_alpha * nodal_masses[in]) * displ.segment(3 * in, 3);
+        }
+    }
 
     FiK_local += FiR_local;
     FiK_local *= -1.0;
