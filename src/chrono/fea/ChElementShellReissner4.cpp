@@ -709,12 +709,11 @@ void ChElementShellReissner4::ComputeMassMatrix() {
 
         double nodemass = (jacobian * mass_per_area);
 
-        // Approximate (!) inertia of a quarter of tile, note *(1/4) because only the quarter tile,
-        // in local system of Gauss point
-        double Ixx = (std::pow(this->GetLengthY(), 2) + std::pow(tot_thickness, 2)) * (1. / 12.) * (1. / 4.) * nodemass;
-        double Iyy = (std::pow(this->GetLengthX(), 2) + std::pow(tot_thickness, 2)) * (1. / 12.) * (1. / 4.) * nodemass;
-        double Izz =
-            (std::pow(this->GetLengthX(), 2) + std::pow(this->GetLengthY(), 2)) * (1. / 12.) * (1. / 4.) * nodemass;
+        // Approximate inertia of a quarter tile with dimensions (Lx/2, Ly/2, tot_thickness),
+        // in the local system of the Gauss point (thickness is not halved).
+        double Ixx = (0.25 * std::pow(this->GetLengthY(), 2) + std::pow(tot_thickness, 2)) * (1. / 12.) * nodemass;
+        double Iyy = (0.25 * std::pow(this->GetLengthX(), 2) + std::pow(tot_thickness, 2)) * (1. / 12.) * nodemass;
+        double Izz = (std::pow(this->GetLengthX(), 2) + std::pow(this->GetLengthY(), 2)) * (1. / 12.) * 0.25 * nodemass;
         m_box_inertia[n] = ChVector3d(Ixx, Iyy, Izz);
         ChMatrix33<> box_inertia(m_box_inertia[n]);
         // ..and rotate inertia in local system of node: (local because ystem-level rotational coords of nodes are
