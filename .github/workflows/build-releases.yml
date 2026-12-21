@@ -314,6 +314,7 @@ jobs:
           fi
           mkdir -p install/share/chrono
           echo "CH_USE_BULLET_DOUBLE=ON" > install/share/chrono/build_options.txt
+          echo "CHRONO_COMMIT=${GITHUB_SHA}" >> install/share/chrono/build_options.txt
 
       # ---- Package preparation & archiving ----------------------------------------------------
       - name: Prepare and archive package
