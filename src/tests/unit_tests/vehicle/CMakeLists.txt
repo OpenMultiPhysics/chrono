@@ -47,6 +47,7 @@ endif()
 # Tests that use the vehicle models
 if(CH_ENABLE_MODULE_VEHICLE_MODELS)
   set(MODEL_TESTS
+      utest_VEH_dedion_duro
       utest_VEH_model_defaults
   )
   build_utests(YES "${MODEL_TESTS}" "vehicle" "${LIBS};ChronoModels_vehicle" "${UTILS}")
