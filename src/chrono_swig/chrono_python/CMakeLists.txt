@@ -106,6 +106,16 @@ if(Python3_NumPy_FOUND)
   set(CMAKE_SWIG_FLAGS "${CMAKE_SWIG_FLAGS};-DCHRONO_PYTHON_NUMPY")
 endif()
 
+# The Chrono multicore collision system is part of Chrono_core when Thrust is available
+if(CHRONO_THRUST_FOUND)
+  set(CMAKE_SWIG_FLAGS "${CMAKE_SWIG_FLAGS};-DCHRONO_COLLISION")
+endif()
+
+# YAML support (the C++ code gets CHRONO_HAS_YAML from ChConfig.h)
+if(CHRONO_YAML_ENABLED)
+  set(CMAKE_SWIG_FLAGS "${CMAKE_SWIG_FLAGS};-DCHRONO_HAS_YAML")
+endif()
+
 if(CH_ENABLE_MODULE_FEA)
   set(CMAKE_SWIG_FLAGS "${CMAKE_SWIG_FLAGS};-DCHRONO_FEA")
 endif()
@@ -209,7 +219,13 @@ endif()
 
 ### TODO: install demos only for configured modules!!!
 
-install(DIRECTORY "${CMAKE_SOURCE_DIR}/src/demos/python/" DESTINATION "${CH_INSTALL_PYTHON}/pychrono/demos")
+set(CHPY_DEMO_EXCLUDES "")
+if(NOT CHRONO_YAML_ENABLED)
+  list(APPEND CHPY_DEMO_EXCLUDES PATTERN "yaml" EXCLUDE)
+endif()
+
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/src/demos/python/" DESTINATION "${CH_INSTALL_PYTHON}/pychrono/demos"
+        ${CHPY_DEMO_EXCLUDES})
 
 #-----------------------------------------------------------------------------
 # MODULE for the core wrapper, including most of the C::E
@@ -243,6 +259,7 @@ endif()
 
 # Disable additional warnings for generated C++ code TODO: are they all really needed for all targets?
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+   target_compile_options(${CHPY_CORE} PRIVATE "-fno-strict-aliasing")
 elseif(MSVC)
    target_compile_options(${CHPY_CORE} PRIVATE "/wd4189")  # local variable is initialized but not referenced
    target_compile_options(${CHPY_CORE} PRIVATE "/wd4275")  # non-DLL-interface class used as base for DLL-interface class
@@ -316,6 +333,7 @@ if(CH_ENABLE_MODULE_FEA)
   
   # Disable additional warnings for generated C++ code TODO: are they all really needed for all targets?
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(${CHPY_FEA} PRIVATE "-fno-strict-aliasing")
   elseif(MSVC)
     target_compile_options(${CHPY_FEA} PRIVATE "/wd4189")  # local variable is initialized but not referenced
     target_compile_options(${CHPY_FEA} PRIVATE "/wd4275")  # non-DLL-interface class used as base for DLL-interface class
@@ -408,6 +426,7 @@ if(CH_ENABLE_MODULE_POSTPROCESS)
 
   # Disable additional warnings for generated C++ code TODO: are they all really needed for all targets?
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(${CHPY_POSTPROCESS} PRIVATE "-fno-strict-aliasing")
   elseif(MSVC)
     target_compile_options(${CHPY_POSTPROCESS} PRIVATE "/wd4189")  # local variable is initialized but not referenced
     target_compile_options(${CHPY_POSTPROCESS} PRIVATE "/wd4275")  # non-DLL-interface class used as base for DLL-interface class
@@ -483,6 +502,7 @@ if(CH_ENABLE_MODULE_VSG)
 
   # Disable additional warnings for generated C++ code TODO: are they all really needed for all targets?
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(${CHPY_VSG} PRIVATE "-fno-strict-aliasing")
   elseif(MSVC)
     target_compile_options(${CHPY_VSG} PRIVATE "/wd4189")  # local variable is initialized but not referenced
     target_compile_options(${CHPY_VSG} PRIVATE "/wd4275")  # non-DLL-interface class used as base for DLL-interface class
@@ -570,6 +590,7 @@ if(CH_ENABLE_MODULE_FSI_SPH)
 
     # Disable additional warnings for generated C++ code TODO: are they all really needed for all targets?
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(${CHPY_FSI} PRIVATE "-fno-strict-aliasing")
   elseif(MSVC)
     target_compile_options(${CHPY_FSI} PRIVATE "/wd4189")  # local variable is initialized but not referenced
     target_compile_options(${CHPY_FSI} PRIVATE "/wd4275")  # non-DLL-interface class used as base for DLL-interface class
@@ -624,6 +645,90 @@ if(CH_ENABLE_MODULE_FSI_SPH)
 endif()
 
 #-----------------------------------------------------------------------------
+# MODULE for the multicore python wrapper.
+#-----------------------------------------------------------------------------
+
+if(CH_ENABLE_MODULE_MULTICORE)
+
+  message(STATUS "Add python MULTICORE module")
+
+  # Python module name
+  set(CHPY_MULTICORE multicore)
+
+  set(CHPY_MULTICORE_MODULE_FILE ChModuleMulticore_python.i)
+
+  if(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
+    set_source_files_properties(${CHPY_MULTICORE_MODULE_FILE} PROPERTIES COMPILE_FLAGS "-D_WIN32")
+  endif()
+  set_source_files_properties(${CHPY_MULTICORE_MODULE_FILE} PROPERTIES CPLUSPLUS ON)
+  if(MSVC)
+    set_source_files_properties(${CHPY_MULTICORE_MODULE_FILE} PROPERTIES COMPILE_OPTIONS ${CHRONO_SWIG_FLAGS})
+  endif()
+
+  swig_add_library(${CHPY_MULTICORE} LANGUAGE python SOURCES ${CHPY_MULTICORE_MODULE_FILE})
+  # The Chrono::Multicore settings include omp.h
+  target_link_libraries(${CHPY_MULTICORE} PRIVATE Python3::Python Chrono_core Chrono_multicore OpenMP::OpenMP_CXX)
+
+  if(CH_ENABLE_MODULE_VSG)
+    target_link_libraries(${CHPY_MULTICORE} PRIVATE Chrono_vsg Chrono_multicore_vsg)
+  endif()
+
+  # Disable additional warnings for generated C++ code
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(${CHPY_MULTICORE} PRIVATE "-fno-strict-aliasing")
+  elseif(MSVC)
+    target_compile_options(${CHPY_MULTICORE} PRIVATE "/wd4189")  # local variable is initialized but not referenced
+    target_compile_options(${CHPY_MULTICORE} PRIVATE "/wd4275")  # non-DLL-interface class used as base for DLL-interface class
+    target_compile_options(${CHPY_MULTICORE} PRIVATE "/wd4456")  # declaration hides previous local declaration
+    target_compile_options(${CHPY_MULTICORE} PRIVATE "/wd4702")  # unreachable code
+    target_compile_options(${CHPY_MULTICORE} PRIVATE "/wd4706")  # assignment within conditional expression
+  else()
+    target_compile_options(${CHPY_MULTICORE} PRIVATE "-Wno-unused-variable")
+  endif()
+
+  if(APPLE)
+    # See https://github.com/swig/swig/issues/3278
+    target_link_options(${CHPY_MULTICORE} PRIVATE -flat_namespace -undefined dynamic_lookup)
+  endif()
+
+  # Ensure that the PYD library file is generated in the bin/ directory.
+  set_target_properties(${CHPY_MULTICORE} PROPERTIES
+                        PROJECT_LABEL "Chrono_python_multicore"
+                        LIBRARY_OUTPUT_DIRECTORY "${CHPY_LIBRARY_OUTPUT_DIRECTORY}"
+                        SWIG_USE_TARGET_INCLUDE_DIRECTORIES TRUE
+                        )
+
+  target_compile_definitions(${CHPY_MULTICORE} PRIVATE "IGNORE_DEPRECATED_WARNING")
+
+  add_dependencies(${CHPY_MULTICORE} Chrono_core)
+  add_dependencies(${CHPY_MULTICORE} Chrono_multicore)
+  if(CH_ENABLE_MODULE_VSG)
+    add_dependencies(${CHPY_MULTICORE} Chrono_multicore_vsg)
+  endif()
+
+  # Copy PY file in a package dir
+  set(CHPY_MULTICORE_PY_FILE "${CMAKE_SWIG_OUTDIR}/${CHPY_MULTICORE}.py")
+  add_custom_command(TARGET ${CHPY_MULTICORE}
+                     POST_BUILD
+                     COMMAND ${CMAKE_COMMAND} -E copy ${CHPY_MULTICORE_PY_FILE} ${CHPY_LIBRARY_OUTPUT_DIRECTORY})
+
+  # Install .pyd binary module (.so on Linux)
+  install(TARGETS ${CHPY_MULTICORE}
+          EXPORT ChronoTargets
+          RUNTIME DESTINATION "${CH_INSTALL_PYTHON}/pychrono"
+          LIBRARY DESTINATION "${CH_INSTALL_PYTHON}/pychrono"
+          ARCHIVE DESTINATION "${CH_INSTALL_PYTHON}/pychrono")
+  # Install .py module wrapper
+  install(FILES "${CHPY_MULTICORE_PY_FILE}" DESTINATION "${CH_INSTALL_PYTHON}/pychrono")
+
+  if(DBG_SCRIPT)
+    message("Module name:     ${CHPY_MULTICORE}")
+    message("PY file:         ${CHPY_MULTICORE_PY_FILE}")
+  endif()
+
+endif()
+
+#-----------------------------------------------------------------------------
 # MODULE for the irrlicht python wrapper.
 #-----------------------------------------------------------------------------
 
@@ -652,6 +757,7 @@ if(CH_ENABLE_MODULE_IRRLICHT)
 
   # Disable additional warnings for generated C++ code TODO: are they all really needed for all targets?
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(${CHPY_IRRLICHT} PRIVATE "-fno-strict-aliasing")
   elseif(MSVC)
     target_compile_options(${CHPY_IRRLICHT} PRIVATE "/wd4189")  # local variable is initialized but not referenced
     target_compile_options(${CHPY_IRRLICHT} PRIVATE "/wd4275")  # non-DLL-interface class used as base for DLL-interface class
@@ -729,6 +835,7 @@ if(CH_ENABLE_MODULE_PARDISO_MKL)
 
   # Disable additional warnings for generated C++ code TODO: are they all really needed for all targets?
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(${CHPY_MKL} PRIVATE "-fno-strict-aliasing")
   elseif(MSVC)
     target_compile_options(${CHPY_MKL} PRIVATE "/wd4189")  # local variable is initialized but not referenced
     target_compile_options(${CHPY_MKL} PRIVATE "/wd4275")  # non-DLL-interface class used as base for DLL-interface class
@@ -799,15 +906,16 @@ if(CH_ENABLE_MODULE_CASCADE)
   endif()
 
 
-  IF(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
+  if(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
     target_compile_definitions(cascade PRIVATE "WNT")
-  ELSEIF(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
+  elseif(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
     target_compile_definitions(cascade PRIVATE "-DHAVE_IOSTREAM")
     target_compile_definitions(cascade PRIVATE "-DHAVE_LIMITS_H")
-  ENDIF()
+  endif()
 
   # Disable additional warnings for generated C++ code TODO: are they all really needed for all targets?
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(cascade PRIVATE "-fno-strict-aliasing")
   elseif(MSVC)
     target_compile_options(cascade PRIVATE "/wd4189")  # local variable is initialized but not referenced
     target_compile_options(cascade PRIVATE "/wd4275")  # non-DLL-interface class used as base for DLL-interface class
@@ -896,15 +1004,16 @@ if(CH_ENABLE_MODULE_VEHICLE AND CH_ENABLE_MODULE_VEHICLE_MODELS)
     target_link_libraries(${CHPY_VEHICLE} PRIVATE Chrono_fsi Chrono_fsisph)
   endif()
 
-  IF(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
+  if(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
     target_compile_definitions(${CHPY_VEHICLE} PRIVATE "WNT")
-  ELSEIF(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
+  elseif(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
     target_compile_definitions(${CHPY_VEHICLE} PRIVATE "-DHAVE_IOSTREAM")
     target_compile_definitions(${CHPY_VEHICLE} PRIVATE "-DHAVE_LIMITS_H")
-  ENDIF()
+  endif()
 
   # Disable additional warnings for generated C++ code TODO: are they all really needed for all targets?
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(${CHPY_VEHICLE} PRIVATE "-fno-strict-aliasing")
   elseif(MSVC)
     target_compile_options(${CHPY_VEHICLE} PRIVATE "/wd4189")  # local variable is initialized but not referenced
     target_compile_options(${CHPY_VEHICLE} PRIVATE "/wd4275")  # non-DLL-interface class used as base for DLL-interface class
@@ -994,6 +1103,7 @@ if(CH_ENABLE_MODULE_SENSOR)
 
   # Disable additional warnings for generated C++ code TODO: are they all really needed for all targets?
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(${CHPY_SENSOR} PRIVATE "-fno-strict-aliasing")
   elseif(MSVC)
     target_compile_options(${CHPY_SENSOR} PRIVATE "/wd4189")  # local variable is initialized but not referenced
     target_compile_options(${CHPY_SENSOR} PRIVATE "/wd4275")  # non-DLL-interface class used as base for DLL-interface class
@@ -1066,15 +1176,16 @@ if(CH_ENABLE_MODULE_ROBOT_MODELS)
   swig_add_library(${CHPY_RS} LANGUAGE python SOURCES ${CHPY_ROBOT_MODULE_FILE})
   target_link_libraries(${CHPY_RS} PRIVATE Python3::Python Chrono_core ChronoModels_robot)
 
-  IF(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
+  if(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
     target_compile_definitions(${CHPY_RS} PRIVATE "WNT")
-  ELSEIF(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
+  elseif(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
     target_compile_definitions(${CHPY_RS} PRIVATE "-DHAVE_IOSTREAM")
     target_compile_definitions(${CHPY_RS} PRIVATE "-DHAVE_LIMITS_H")
-  ENDIF()
+  endif()
 
   # Disable additional warnings for generated C++ code TODO: are they all really needed for all targets?
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(${CHPY_RS} PRIVATE "-fno-strict-aliasing")
   elseif(MSVC)
     target_compile_options(${CHPY_RS} PRIVATE "/wd4189")  # local variable is initialized but not referenced
     target_compile_options(${CHPY_RS} PRIVATE "/wd4275")  # non-DLL-interface class used as base for DLL-interface class
@@ -1140,15 +1251,16 @@ if(CH_ENABLE_MODULE_PARSERS AND CH_USE_URDF)
   swig_add_library(parsers LANGUAGE python SOURCES ${CHPY_PARSERS_MODULE_FILE})
   target_link_libraries(parsers PRIVATE Python3::Python Chrono_core Chrono_parsers)
 
-  IF(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
+  if(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
     target_compile_definitions(parsers PRIVATE "WNT")
-  ELSEIF(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
+  elseif(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
     target_compile_definitions(parsers PRIVATE "-DHAVE_IOSTREAM")
     target_compile_definitions(parsers PRIVATE "-DHAVE_LIMITS_H")
-  ENDIF()
+  endif()
 
   # Disable additional warnings for generated C++ code TODO: are they all really needed for all targets?
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(parsers PRIVATE "-fno-strict-aliasing")
   elseif(MSVC)
     target_compile_options(parsers PRIVATE "/wd4189")  # local variable is initialized but not referenced
     target_compile_options(parsers PRIVATE "/wd4275")  # non-DLL-interface class used as base for DLL-interface class
@@ -1240,15 +1352,16 @@ if(CH_ENABLE_MODULE_ROS)
   swig_add_library(ros LANGUAGE python SOURCES ${CHPY_ROS_MODULE_FILE})
   target_link_libraries(ros PRIVATE Python3::Python Chrono_core Chrono_ros)
 
-  IF(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
+  if(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
     target_compile_definitions(ros PRIVATE "WNT")
-  ELSEIF(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
+  elseif(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
     target_compile_definitions(ros PRIVATE "-DHAVE_IOSTREAM")
     target_compile_definitions(ros PRIVATE "-DHAVE_LIMITS_H")
-  ENDIF()
+  endif()
 
   # Disable additional warnings for generated C++ code TODO: are they all really needed for all targets?
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(ros PRIVATE "-fno-strict-aliasing")
   elseif(MSVC)
     target_compile_options(ros PRIVATE "/wd4189")  # local variable is initialized but not referenced
     target_compile_options(ros PRIVATE "/wd4275")  # non-DLL-interface class used as base for DLL-interface class

@@ -72,6 +72,11 @@ endif()
 # Set SWIG flags for optional modules
 #-----------------------------------------------------------------------------
 
+# The Chrono multicore collision system is part of Chrono_core when Thrust is available
+if(CHRONO_THRUST_FOUND)
+  set(CMAKE_SWIG_FLAGS "${CMAKE_SWIG_FLAGS};-DCHRONO_COLLISION")
+endif()
+
 if(CH_ENABLE_MODULE_FEA)
   set(CMAKE_SWIG_FLAGS "${CMAKE_SWIG_FLAGS};-DCHRONO_FEA")
 endif()
@@ -377,6 +382,10 @@ if(CH_ENABLE_MODULE_VSG)
   target_compile_definitions(Chrono_csharp_vsg PRIVATE "CH_IGNORE_DEPRECATED")
   target_compile_definitions(Chrono_csharp_vsg PRIVATE "IGNORE_DEPRECATED_WARNING")
 
+  if(MSVC)
+    target_compile_options(Chrono_csharp_vsg PRIVATE "/wd4702")  # unreachable code (directors of pure virtual functions)
+  endif()
+
   add_dependencies(Chrono_csharp_vsg Chrono_core)
   add_dependencies(Chrono_csharp_vsg Chrono_vsg)
   add_dependencies(Chrono_csharp_vsg Chrono_csharp_core)
@@ -396,6 +405,76 @@ if(CH_ENABLE_MODULE_VSG)
   if (DBG_SCRIPT)
     message("Module name:     Chrono_csharp_vsg")
     message("SWIG_REAL_NAME:  Chrono_csharp_vsg")
+  endif()
+
+endif()
+
+#-----------------------------------------------------------------------------
+# MODULE for the multicore csharp wrapper
+#-----------------------------------------------------------------------------
+
+if(CH_ENABLE_MODULE_MULTICORE)
+
+  message(STATUS "Add C# MULTICORE module")
+
+  set(CMAKE_SWIG_OUTDIR "${CHRONO_SWIG_OUTDIR}/multicore")
+
+  # Interface files
+  set(INTERFACE_FILE_MULTICORE ChModuleMulticore_csharp.i)
+
+  if(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
+    set_source_files_properties(${INTERFACE_FILE_MULTICORE} PROPERTIES COMPILE_FLAGS "-D_WIN32")
+  endif()
+  set_source_files_properties(${INTERFACE_FILE_MULTICORE} PROPERTIES CPLUSPLUS ON)
+  if(MSVC)
+    set_source_files_properties(${INTERFACE_FILE_MULTICORE} PROPERTIES COMPILE_OPTIONS "-w401,503")
+  endif()
+
+  # Create the SWIG module (the Chrono::Multicore settings include omp.h)
+  swig_add_library(Chrono_csharp_multicore LANGUAGE csharp SOURCES ${INTERFACE_FILE_MULTICORE})
+  target_link_libraries(Chrono_csharp_multicore PRIVATE Chrono_core Chrono_multicore OpenMP::OpenMP_CXX)
+  if(CH_ENABLE_MODULE_VSG)
+    target_link_libraries(Chrono_csharp_multicore PRIVATE Chrono_vsg Chrono_multicore_vsg)
+  endif()
+
+  # Ensure that the library file is generated in the bin/ directory
+  set_target_properties(Chrono_csharp_multicore PROPERTIES
+                        PROJECT_LABEL "Chrono_csharp_multicore"
+                        OUTPUT_NAME   "Chrono_csharp_multicore"
+                        LIBRARY_OUTPUT_DIRECTORY "${LIB_OUT_DIR}"
+                        SWIG_USE_TARGET_INCLUDE_DIRECTORIES TRUE
+                        )
+
+  target_compile_definitions(Chrono_csharp_multicore PRIVATE "CH_IGNORE_DEPRECATED")
+  target_compile_definitions(Chrono_csharp_multicore PRIVATE "IGNORE_DEPRECATED_WARNING")
+
+  if(MSVC)
+    target_compile_options(Chrono_csharp_multicore PRIVATE "/wd4702")  # unreachable code
+  endif()
+
+  add_dependencies(Chrono_csharp_multicore Chrono_core)
+  add_dependencies(Chrono_csharp_multicore Chrono_multicore)
+  add_dependencies(Chrono_csharp_multicore Chrono_csharp_core)
+  if(CH_ENABLE_MODULE_VSG)
+    add_dependencies(Chrono_csharp_multicore Chrono_multicore_vsg)
+    add_dependencies(Chrono_csharp_multicore Chrono_csharp_vsg)
+  endif()
+
+  if(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
+    install(TARGETS Chrono_csharp_multicore
+            EXPORT ChronoTargets
+            RUNTIME DESTINATION bin
+            LIBRARY DESTINATION lib
+            ARCHIVE DESTINATION lib)
+  else()
+    install(TARGETS Chrono_csharp_multicore
+            EXPORT ChronoTargets
+            LIBRARY DESTINATION lib)
+  endif()
+
+  if (DBG_SCRIPT)
+    message("Module name:     Chrono_csharp_multicore")
+    message("SWIG_REAL_NAME:  Chrono_csharp_multicore")
   endif()
 
 endif()
@@ -803,10 +882,13 @@ if(CH_USE_CSHARP_WRAPPER)
   if(CH_ENABLE_MODULE_VSG)
     list(APPEND CHRONO_CSHARP_MODULE_SOURCE_DIRS "${PROJECT_BINARY_DIR}/chrono_csharp/vsg")
   endif()
+  if(CH_ENABLE_MODULE_MULTICORE)
+    list(APPEND CHRONO_CSHARP_MODULE_SOURCE_DIRS "${PROJECT_BINARY_DIR}/chrono_csharp/multicore")
+  endif()
   if(CH_ENABLE_MODULE_POSTPROCESS)
     list(APPEND CHRONO_CSHARP_MODULE_SOURCE_DIRS "${PROJECT_BINARY_DIR}/chrono_csharp/postprocess")
   endif()
-  if(CH_ENABLE_MODULE_VEHICLE)
+  if(CH_ENABLE_MODULE_VEHICLE AND CH_ENABLE_MODULE_VEHICLE_MODELS)
     list(APPEND CHRONO_CSHARP_MODULE_SOURCE_DIRS "${PROJECT_BINARY_DIR}/chrono_csharp/vehicle")
   endif()
   if(CH_ENABLE_MODULE_SENSOR)
@@ -854,7 +936,10 @@ if(CH_USE_CSHARP_WRAPPER)
   if(CH_ENABLE_MODULE_VSG)
     add_dependencies(Chrono_csharp_wrapper Chrono_csharp_vsg)
   endif()
-  if(CH_ENABLE_MODULE_VEHICLE)
+  if(CH_ENABLE_MODULE_MULTICORE)
+    add_dependencies(Chrono_csharp_wrapper Chrono_csharp_multicore)
+  endif()
+  if(CH_ENABLE_MODULE_VEHICLE AND CH_ENABLE_MODULE_VEHICLE_MODELS)
     add_dependencies(Chrono_csharp_wrapper Chrono_csharp_vehicle)
   endif()
   if(CH_ENABLE_MODULE_SENSOR)

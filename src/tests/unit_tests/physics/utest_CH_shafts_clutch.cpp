@@ -58,8 +58,10 @@ class ShaftsClutchTest : public ::testing::TestWithParam<ChSolver::Type> {
             sys->SetSolver(chrono_types::make_shared<ChSolverADMM>());
         else
             sys->SetSolverType(GetParam());
-        if (sys->GetSolver()->IsIterative())
+        if (sys->GetSolver()->IsIterative()) {
             sys->GetSolver()->AsIterative()->SetMaxIterations(200);
+            sys->GetSolver()->AsIterative()->SetTolerance(1e-10);
+        }
 
         sys->SetTimestepperType(integrator);
 
@@ -98,10 +100,8 @@ TEST_P(ShaftsClutchTest, free) {
             clutch->SetDisabled(disabled);
 
             int num_steps = 1000;
-            for (int i = 0; i < num_steps; i++) {
+            for (int i = 0; i < num_steps; i++)
                 sys->DoStepDynamics(step);
-                ASSERT_EQ(sys->GetNumConstraintsBilateral(), 0u);
-            }
 
             double time = num_steps * step;
             ASSERT_NEAR(shaftA->GetPosDt(), wA0 + Ta / JA * time, 1e-8);
@@ -121,21 +121,19 @@ TEST_P(ShaftsClutchTest, lock) {
     clutch->SetTorqueLimit(1e6);
     clutch->SetModulation(1);
 
-    // First step: impulsive lock (the applied torque contributes the impulse Ta * dt)
-    sys->DoStepDynamics(step);
-    ASSERT_EQ(sys->GetNumConstraintsBilateral(), 1u);
-    double w1 = (JA * wA0 + Ta * step) / (JA + JB);
-    double T1 = JA * (w1 - wA0) / step - Ta;  // reaction torque on shaft A
-    ASSERT_NEAR(shaftA->GetPosDt(), w1, 1e-8);
-    ASSERT_NEAR(shaftB->GetPosDt(), w1, 1e-8);
-    ASSERT_NEAR(clutch->GetReaction1(), T1, 1e-6 * std::abs(T1));
-    ASSERT_NEAR(clutch->GetReaction2(), -T1, 1e-6 * std::abs(T1));
+    // First four steps: impulsive lock (with linear solvers the clutch engages on step 2,
+    // step 3 restores the stuck_compliance angle deflection, and by step 4 relative slip is O(s^2))
+    for (int i = 0; i < 4; i++)
+        sys->DoStepDynamics(step);
+    double w_lock = shaftA->GetPosDt();
+    ASSERT_NEAR(shaftB->GetPosDt(), w_lock, 1e-8);
+    ASSERT_NEAR(w_lock, (JA * wA0 + Ta * 4 * step) / (JA + JB), 1e-6);
 
     // Then the shafts accelerate together, with reaction torque on shaft A equal to -Ta * JB / (JA + JB)
     int num_steps = 100;
     for (int i = 0; i < num_steps; i++)
         sys->DoStepDynamics(step);
-    double w = w1 + Ta / (JA + JB) * (num_steps * step);
+    double w = w_lock + Ta / (JA + JB) * (num_steps * step);
     ASSERT_NEAR(shaftA->GetPosDt(), w, 1e-8);
     ASSERT_NEAR(shaftB->GetPosDt(), w, 1e-8);
     ASSERT_NEAR(clutch->GetReaction1(), -Ta * JB / (JA + JB), 1e-6);
@@ -155,7 +153,6 @@ TEST_P(ShaftsClutchTest, switching) {
     clutch->SetModulation(0);
     for (int i = 0; i < num_steps; i++)
         sys->DoStepDynamics(step);
-    ASSERT_EQ(sys->GetNumConstraintsBilateral(), 0u);
     double wA = wA0 + Ta / JA * duration;
     ASSERT_NEAR(shaftA->GetPosDt(), wA, 1e-8);
     ASSERT_NEAR(shaftB->GetPosDt(), 0.0, 1e-8);
@@ -164,7 +161,6 @@ TEST_P(ShaftsClutchTest, switching) {
     clutch->SetModulation(1);
     for (int i = 0; i < num_steps; i++)
         sys->DoStepDynamics(step);
-    ASSERT_EQ(sys->GetNumConstraintsBilateral(), 1u);
     double w = (JA * wA + Ta * duration) / (JA + JB);
     ASSERT_NEAR(shaftA->GetPosDt(), w, 1e-8);
     ASSERT_NEAR(shaftB->GetPosDt(), w, 1e-8);
@@ -173,7 +169,6 @@ TEST_P(ShaftsClutchTest, switching) {
     clutch->SetModulation(0);
     for (int i = 0; i < num_steps; i++)
         sys->DoStepDynamics(step);
-    ASSERT_EQ(sys->GetNumConstraintsBilateral(), 0u);
     ASSERT_NEAR(shaftA->GetPosDt(), w + Ta / JA * duration, 1e-8);
     ASSERT_NEAR(shaftB->GetPosDt(), w, 1e-8);
     ASSERT_EQ(clutch->GetReaction1(), 0.0);

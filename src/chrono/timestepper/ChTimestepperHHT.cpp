@@ -67,26 +67,10 @@ void ChTimestepperHHT::InitializeStep() {
     integrable->StateGatherAcceleration(A);  // <- system
     integrable->StateGatherReactions(L);     // <- system
 
-    // HHT uses the step-start acceleration A and reactions L in the Newmark kinematic relations and the
-    // -alpha/(1+alpha) residual term. When no prior acceleration history is present (first step, DOF-count change, or
-    // external time reset, excluding checkpoint/archive restarts which restore a_vel along with A and L), solve for
-    // consistent initial accelerations and reactions from M*a = F(x,v,T) + Cq'*l, Cq*a + b = 0.
+    // Reset step-averaged velocity history on DOF-count change or external time reset (preserving checkpoint/archive restarts).
     const bool have_acc_history = (a_vel.size() == static_cast<Eigen::Index>(nv)) && (!have_prior_step || T == T_prev);
-    if (nv > 0 && !have_acc_history) {
+    if (!have_acc_history)
         a_vel.resize(0);
-        ChStateDelta A_init(nv, integrable);
-        A_init.setZero(nv, integrable);
-        ChVectorDynamic<> L_init(nc);
-        L_init.setZero(nc);
-        if (integrable->StateSolveA(A_init, L_init, X, V, T, 0.0, true, UpdateFlags::UPDATE_ALL_NO_VISUAL) && A_init.allFinite() && L_init.allFinite()) {
-            A = A_init;
-            L = L_init;
-            integrable->StateScatterAcceleration(A);
-            integrable->StateScatterReactions(L);
-            call_setup = true;
-            call_analyze = false;
-        }
-    }
 }
 
 void ChTimestepperHHT::ResetStep() {
@@ -222,8 +206,16 @@ void ChTimestepperHHT::Increment() {
     // With modified Newton, refresh an out-of-date Jacobian already on the first iteration if the prediction
     // increased the dynamics residual (accounting for the predicted constraint reactions discarded at start).
     if (R_pred_nrm >= 0) {
-        const double R_cur_nrm = R.norm();
-        const double C_cur_nrm = Qc_scale * Qc.norm();
+        double R_cur_nrm = R.norm();
+        double C_cur_nrm = Qc_scale * Qc.norm();
+        if (Qc.size() == 0 && (!std::isfinite(R_cur_nrm) || R_cur_nrm > 10.0 * std::max(R_pred_nrm, abstolS))) {
+            Anew.setZero(integrable->GetNumCoordsVelLevel(), integrable);
+            Vnew = V + A * (h * (1.0 - gamma));
+            Xnew = X + V * h + A * (h * h * (0.5 - beta));
+            evaluate_residual();
+            R_cur_nrm = R.norm();
+            C_cur_nrm = Qc_scale * Qc.norm();
+        }
         if (!call_setup && jacobian_update_method != JacobianUpdate::NEVER && !(R_cur_nrm < abstolS && C_cur_nrm < abstolS)) {
             double R_chk_nrm;
             if (Dl_pred.size() > 0) {

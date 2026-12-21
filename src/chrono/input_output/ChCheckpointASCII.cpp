@@ -69,8 +69,10 @@ static std::string UnsupportedItems(ChSystem& sys) {
         items.push_back(item.get());
     for (const auto& item : assembly.GetLinks())
         items.push_back(item.get());
+#ifdef CHRONO_FEA
     for (const auto& item : assembly.GetMeshes())
         items.push_back(item.get());
+#endif
     for (const auto& item : assembly.GetOtherPhysicsItems())
         items.push_back(item.get());
     if (sys.GetContactContainer())
@@ -231,6 +233,23 @@ ChCheckpointReader ChCheckpointASCII::ParseBlock(const std::string& line) {
     }
 
     return ChCheckpointReader(std::move(entries));
+}
+
+void ChCheckpointASCII::SaveBlock(const ChCheckpointWriter& block) {
+    CheckIfComponentType();
+    WriteBlock(block);
+}
+
+void ChCheckpointASCII::LoadBlock(ChCheckpointReader& block) {
+    CheckIfOpen();
+    CheckIfComponentType();
+
+    std::string line;
+    if (!std::getline(m_istream, line)) {
+        cerr << "Error: missing checkpoint data block" << endl;
+        throw std::runtime_error("Missing checkpoint data block");
+    }
+    block = ParseBlock(line);
 }
 
 void ChCheckpointASCII::CheckIfOpen() const {

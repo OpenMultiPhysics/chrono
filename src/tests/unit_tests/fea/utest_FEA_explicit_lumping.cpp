@@ -32,6 +32,7 @@
 #include "chrono/fea/ChLinkNodeFrame.h"
 #include "chrono/fea/ChMesh.h"
 #include "chrono/physics/ChSystemSMC.h"
+#include "chrono/solver/ChSolverLumped.h"
 #include "chrono/timestepper/ChTimestepperExplicit.h"
 
 #include "gtest/gtest.h"
@@ -60,7 +61,8 @@ static double PenaltyOscillation(double m, double k, double r, double v0, double
     sys.Add(link);
 
     auto stepper = chrono_types::make_shared<ChTimestepperEulerSemiImplicit>(&sys);
-    stepper->SetDiagonalLumpingON(k, r);
+    stepper->SetConstraintsAsPenaltyON(k, r);
+    sys.SetSolver(chrono_types::make_shared<ChSolverLumped>());
     sys.SetTimestepper(stepper);
 
     double amplitude = 0;
@@ -132,8 +134,10 @@ TEST(ExplicitLumping, ApproximateLumpingRungeKutta) {
     element->SetStockAlpha(0, 0, 0, 0, 0, 0, 0, 0, 0);
     mesh->AddElement(element);
 
+    auto solver = chrono_types::make_shared<ChSolverLumped>();
     auto stepper = chrono_types::make_shared<ChTimestepperRungeKutta>(&sys);
-    stepper->SetDiagonalLumpingON();
+    stepper->SetConstraintsAsPenaltyON();
+    sys.SetSolver(solver);
     sys.SetTimestepper(stepper);
 
     for (int i = 0; i < num_steps; i++)
@@ -147,5 +151,5 @@ TEST(ExplicitLumping, ApproximateLumpingRungeKutta) {
     }
 
     // the consistent mass matrix of the brick is not diagonal
-    EXPECT_GT(stepper->GetLumpingError(), 0);
+    EXPECT_GT(solver->GetLumpingError(), 0);
 }

@@ -62,87 +62,101 @@ bool ChIntegrableIIorder::StateSolveA(ChStateDelta& Dvdt,        // result: comp
                                       const double dt,           // timestep (if needed)
                                       bool force_state_scatter,  // if true, scatter x and v to the system
                                       UpdateFlags update_flags,  ///< if UpdateFlags::UPDATE_ALL, do a full update during scatter, otherwise switch off visual asset update, etc.
-                                      ChLumpingParms* lumping    // use lumped masses to avoid inverting a mass matrix
+                                      ChConstrParms* c_penalty   // use penalty-based compliant constraints, e.g. to allow for diagonal lumped mass solvers  
 ) {
     if (force_state_scatter)
         StateScatter(x, v, T, update_flags);
 
     ChVectorDynamic<> R(GetNumCoordsVelLevel());
 
-    if (!lumping) {
+    if (!c_penalty) {
         ChVectorDynamic<> Qc(GetNumConstraints());
 
         R.setZero();
         Qc.setZero();
 
         LoadResidual_F(R, 1.0);
-        LoadConstraint_Bias(Qc, x, v, T, 1.0, update_flags);  // numerical differentiation; ends at the original state
+        // numerical differentiation over a small fraction of the time step; ends at the original state
+        LoadConstraint_Bias(Qc, x, v, T, 1.0, std::abs(dt) / 100, false, update_flags);
 
         bool success = StateSolveCorrection(Dvdt, L, R, Qc, 1.0, 0, 0, x, v, T, false, UpdateFlags::UPDATE_ALL_NO_VISUAL, true, true);
 
         return success;
     } else {
-        ChVectorDynamic<> Md(GetNumCoordsVelLevel());  // diagonal mass
-        Md.setZero(GetNumCoordsVelLevel());
-
-        // penalty terms from constraints
+        ChVectorDynamic<> Qc(GetNumConstraints());
+        Qc.setZero();
         R.setZero(GetNumCoordsVelLevel());
         L.setZero(GetNumConstraints());
+        ChVectorDynamic<> L_discarded(GetNumConstraints());
 
-        LoadResidual_F(R, 1.0);  // rhs, applied forces
+        // rhs, applied forces
+        LoadResidual_F(R, 1.0);  
 
-        double err = 0;
-        LoadLumpedMass_Md(Md, err, 1.0);
-
+        // penalty terms from constraints
         if (GetNumConstraints()) {
-            LoadConstraintJacobians();                                        // Cq at the current state, used by LoadResidual_CqL
-            LoadConstraint_C(L, -lumping->Ck_penalty, -lumping->Ck_penalty);  // L  = -k*C     // to do: modulate  k  as constraint-dependent,
-                                                        // k=lumping->Ck_penalty*Ck_i
-            if (lumping->Cr_penalty) {
+            LoadConstraintJacobians();                                              // Cq at the current state, used by LoadResidual_CqL
+            LoadConstraint_C(L, -c_penalty->Ck_penalty, -c_penalty->Ck_penalty);    // L  = -k*C     // to do: modulate  k  as constraint-dependent,
+                                                                                    // k=c_penalty->Ck_penalty*Ck_i
+            if (c_penalty->Cr_penalty) {
                 // speed proportional damping, with dC/dt = Cq*v + Ct for the constraints at position level
-                LoadConstraint_Cqv(L, v, -lumping->Cr_penalty);  // L += -r*Cq*v
-                LoadConstraint_Ct(L, -lumping->Cr_penalty, 0);   // L += -r*Ct
+                LoadConstraint_Cqv(L, v, -c_penalty->Cr_penalty);  // L += -r*Cq*v
+                LoadConstraint_Ct(L, -c_penalty->Cr_penalty, 0);   // L += -r*Ct
             }
             LoadResidual_CqL(R, L, 1.0);  // Fc = Cq' * L = - Cq' * (k*C + r*(dC/dt))
         }
 
-        // compute acceleration using lumped diagonal mass. No need to invoke a linear solver.
-        Dvdt.array() = R.array() / Md.array();  //  a = Md^-1 * F
-
-        // An approximate lumping (nonzero err) is not a failure: the error is reported through the lumping parameters
-        lumping->error = err;
-
-        return true;
+        // Call the solver to solve the system of equations for Dvdt (here, the acceleration)
+        bool success = StateSolveCorrection(Dvdt, L_discarded, R, Qc, 1.0, 0, 0, x, v, T, false, UpdateFlags::UPDATE_ALL_NO_VISUAL, true, true);
+        return success;
     }
 }
 
-void ChIntegrableIIorder::LoadConstraint_Bias(ChVectorDynamic<>& Qc, const ChState& x, const ChStateDelta& v, const double T, const double c, UpdateFlags update_flags) {
+void ChIntegrableIIorder::LoadConstraint_Bias(ChVectorDynamic<>& Qc,
+                                              const ChState& x,
+                                              const ChStateDelta& v,
+                                              const double T,
+                                              const double c,
+                                              const double interval,
+                                              bool look_ahead,
+                                              UpdateFlags update_flags) {
     if (GetNumConstraints() == 0)
         return;
 
-    // Central differences along the motion at fixed v. The scaling factors select the rows: Ct only for the constraints
-    // at position level (c_vel = 0), C only for the constraints at speed level (c = 0). The product Cq*v enters for all
-    // constraints, but it does not change along the motion for those at speed level.
-    const double delta = 1e-6;
-    const double s = c / (2 * delta);
+    // Use the interval between times that are represented exactly, so that its rounding does not enter the differences.
+    double delta = std::max(interval > 0 ? interval : 1e-6, 1e-12 * std::abs(T));
+    delta = (T + delta) - T;
 
-    ChStateDelta dx(v);
-    dx *= delta;
-    ChState xdx(x.size(), this);
+    // Residual Cq*v + Ct of the velocity-level constraint equations at the state reached after the time k * delta at
+    // fixed v. For the constraints imposed at velocity level only, Ct is the term b of the speed relation Cq*v + b = 0.
+    auto residual = [&](double k) {
+        ChState xk(x);
+        if (k != 0) {
+            ChStateDelta dx(v);
+            dx *= k * delta;
+            StateIncrement(xk, x, dx);
+        }
+        StateScatter(xk, v, T + k * delta, update_flags);
+        ChVectorDynamic<> g;
+        g.setZero(GetNumConstraints());
+        LoadConstraint_Cqv(g, v, 1);
+        LoadConstraint_Ct(g, 1, 1);
+        return g;
+    };
 
-    StateIncrement(xdx, x, dx);
-    StateScatter(xdx, v, T + delta, update_flags);
-    LoadConstraint_Cqv(Qc, v, s);
-    LoadConstraint_Ct(Qc, s, 0);
-    LoadConstraint_C(Qc, 0, s);
-
-    StateIncrement(xdx, x, -dx);
-    StateScatter(xdx, v, T - delta, update_flags);
-    LoadConstraint_Cqv(Qc, v, -s);
-    LoadConstraint_Ct(Qc, -s, 0);
-    LoadConstraint_C(Qc, 0, -s);
-
-    StateScatter(x, v, T, update_flags);  // back to the current state
+    // Go back from the latest time to the current one. Functions that compute their derivatives from the time of their
+    // previous evaluation (such as ChFunctionSetpointCallback) update them only when the time increases, so they keep them
+    // constant here and add nothing to the differences.
+    if (look_ahead) {
+        const ChVectorDynamic<> g2 = residual(2);
+        const ChVectorDynamic<> g1 = residual(1);
+        const ChVectorDynamic<> g0 = residual(0);  // ends at the current state
+        Qc += (c / (2 * delta)) * (4 * (g1 - g0) - (g2 - g0));
+    } else {
+        const ChVectorDynamic<> g_plus = residual(1);
+        const ChVectorDynamic<> g_minus = residual(-1);
+        Qc += (c / (2 * delta)) * (g_plus - g_minus);
+        StateScatter(x, v, T, update_flags);  // back to the current state
+    }
 }
 
 void ChIntegrableIIorder::StateIncrementX(ChState& x_new, const ChState& x, const ChStateDelta& Dx) {
@@ -234,8 +248,7 @@ bool ChIntegrableIIorder::StateSolve(ChStateDelta& dydt,        // result: compu
                                      const double dt,           // timestep (if needed, e.g. in NSC)
                                      bool force_state_scatter,  // if false, y and T are not scattered to the system
                                      UpdateFlags update_flags,   // if UpdateFlags::UPDATE_ALL, do a full update during scatter, otherwise switch off visual asset update, etc.
-                                     ChLumpingParms* lumping    // if not null, uses lumped masses to avoid inverting a
-                                                                // mass matrix, and uses penalty for constraints.
+                                     ChConstrParms* c_penalty   // if not null, uses penalty-based compliant constraints, e.g. to allow for diagonal lumped mass solvers
 ) {
     ChState mx(GetNumCoordsPosLevel(), y.GetIntegrable());
     ChStateDelta mv(GetNumCoordsVelLevel(), y.GetIntegrable());
@@ -244,7 +257,7 @@ bool ChIntegrableIIorder::StateSolve(ChStateDelta& dydt,        // result: compu
 
     // Solve with custom II order solver
     ChStateDelta ma(GetNumCoordsVelLevel(), y.GetIntegrable());
-    if (!StateSolveA(ma, L, mx, mv, T, dt, force_state_scatter, update_flags, lumping)) {
+    if (!StateSolveA(ma, L, mx, mv, T, dt, force_state_scatter, update_flags, c_penalty)) {
         return false;
     }
 

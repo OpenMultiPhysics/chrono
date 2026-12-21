@@ -317,6 +317,9 @@ class ChApi ChTimestepperImplicit : public ChTimestepper {
 /// - C is the constraint violation, at the position level. For constraints imposed at the velocity level, C is the
 ///   velocity violation multiplied by dt.
 ///
+/// The test is skipped at the starting point of the iteration (v_new = v_old, l = 0), where R = dt*f measures the
+/// forces rather than an error: every step takes at least one Newton correction.
+///
 /// The relative tolerance and the Lagrange multiplier tolerance are not used. If Newton does not converge within the
 /// maximum number of iterations, the step is accepted, or an exception is thrown if AcceptTerminatedStep(false) was
 /// called; in both cases, the norms at the last iteration are reported (in the exception message or in verbose mode).
@@ -405,6 +408,9 @@ class ChApi ChTimestepperEulerImplicitProjected : public ChTimestepperIIorder, p
 /// - C is the constraint violation, at the position level. For constraints imposed at the velocity level, C is the
 ///   velocity violation multiplied by dt.
 ///
+/// The test is skipped at the starting point of the iteration (v_new = v_old, l_new = 0), where
+/// R = dt/2*(f_old + f_new) measures the forces rather than an error: every step takes at least one Newton correction.
+///
 /// The relative tolerance and the Lagrange multiplier tolerance are not used. If Newton does not converge within the
 /// maximum number of iterations, the step is accepted, or an exception is thrown if AcceptTerminatedStep(false) was
 /// called; in both cases, the norms at the last iteration are reported (in the exception message or in verbose mode).
@@ -464,6 +470,9 @@ class ChApi ChTimestepperTrapezoidalLinearized : public ChTimestepperIIorder, pu
 /// - R is the force-level residual f + Cq'*l - M*a;
 /// - C is the constraint violation, at the position level. For constraints imposed at the velocity level, C is the
 ///   velocity violation multiplied by (beta/gamma)*dt.
+///
+/// The test is skipped at the starting point of the iteration (a = 0, l = 0), where R = f measures the forces rather
+/// than an error: every step takes at least one Newton correction.
 ///
 /// The Lagrange multiplier tolerance is not used. The relative tolerance is used only with modified Newton (Jacobian not
 /// updated at every iteration): the Jacobian is re-evaluated if the acceleration update, measured in the WRMS norm with

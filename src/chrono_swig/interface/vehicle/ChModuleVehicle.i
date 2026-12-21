@@ -258,6 +258,7 @@ using namespace chrono::vehicle::m113;
 %import(module = "pychrono.core") "chrono_swig/interface/core/ChContactContainer.i"
 %import(module = "pychrono.core") "chrono_swig/interface/core/ChFunction.i"
 %import(module = "pychrono.core") "chrono_swig/interface/core/ChContactMaterial.i"
+%import(module = "pychrono.core") "../../../chrono/collision/ChCollisionSystem.h"
 %import(module = "pychrono.core") "../../../chrono/fea/ChContinuumMaterial.h"
 %import(module = "pychrono.core") "../../../chrono/physics/ChPhysicsItem.h"
 %import(module = "pychrono.core") "../../../chrono/physics/ChNodeBase.h"
@@ -429,6 +430,17 @@ Before adding a shared_ptr, mark as shared ptr all its inheritance tree in the m
 %include "../../../chrono_vehicle/wheeled_vehicle/vehicle/WheeledTrailer.h"
 
 %include "../../../chrono_vehicle/wheeled_vehicle/test_rig/ChSuspensionTestRig.h"
+
+#ifdef SWIGPYTHON  // --------------------------------------------------------------------- PYTHON
+// A ChWheelTestRig holds a reference to its containing system and uses it until it is destroyed (its destructor
+// removes the rig items from the system). Python releases the local variables of a function in order of first use,
+// so a system created before the rig would otherwise be destroyed first. Keep the Python system object alive for as
+// long as the rig: instance attributes are released in insertion order, so 'this' (the C++ rig) goes first.
+%feature("pythonappend") chrono::vehicle::ChWheelTestRig::ChWheelTestRig %{
+    self._system = args[0]
+%}
+#endif             // --------------------------------------------------------------------- PYTHON
+
 %include "../../../chrono_vehicle/wheeled_vehicle/test_rig/ChWheelTestRig.h"
 
 // Tracked vehicles

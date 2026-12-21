@@ -68,7 +68,7 @@ class DampedOscillator : public ChIntegrableIIorder {
                              const double dt,
                              bool force_state_scatter,
                              UpdateFlags update_flags,
-                             ChLumpingParms* lumping = nullptr) override {
+                             ChConstrParms* lumping = nullptr) override {
         if (force_state_scatter)
             StateScatter(x, v, T, update_flags);
         Dvdt(0) = -2 * m_zeta * m_w * m_v - m_w * m_w * m_x;
@@ -201,7 +201,7 @@ class LinearODE : public ChIntegrable {
                             const double dt,
                             bool force_state_scatter,
                             UpdateFlags update_flags,
-                            ChLumpingParms* lumping = nullptr) override {
+                            ChConstrParms* lumping = nullptr) override {
         if (force_state_scatter)
             StateScatter(y, T, update_flags);
         Dydt = m_A * y;

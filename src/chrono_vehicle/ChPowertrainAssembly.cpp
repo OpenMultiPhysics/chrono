@@ -22,9 +22,12 @@
 namespace chrono {
 namespace vehicle {
 
-void ChPowertrainAssembly::Initialize(std::shared_ptr<ChChassis> chassis, double driveshaft_speed) {
+void ChPowertrainAssembly::Initialize(std::shared_ptr<ChChassis> chassis,
+                                      std::shared_ptr<ChShaft> driveline_shaft,
+                                      double driveshaft_speed) {
     m_engine->Initialize(chassis);
     m_transmission->Initialize(chassis);
+    m_connected = driveline_shaft && m_transmission->ConnectDriveshaft(driveline_shaft);
 
     // Start the transmission and the engine at speeds consistent with the driveline
     m_transmission->InitializeShaftSpeeds(driveshaft_speed);

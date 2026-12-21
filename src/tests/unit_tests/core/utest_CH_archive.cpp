@@ -39,22 +39,22 @@
 #include "chrono/physics/ChLinkMotorRotationAngle.h"
 
 #include "chrono/physics/ChLinkMotorRotationSpeed.h"
+#include "chrono/physics/ChLinkTSDA.h"
 
 using namespace chrono;
 
 enum ExplorerMode { Idle = 0, Running = 1 };
 
-CH_ENUM_MAPPER_BEGIN(ExplorerMode);
-CH_ENUM_VAL(Idle);
-CH_ENUM_VAL(Running, "running_mode_with_a_long_descriptive_name");
-CH_ENUM_MAPPER_END(ExplorerMode);
+CH_ENUM_MAPPER_BEGIN(ExplorerMode_mapper, ExplorerMode)
+CH_ENUM_VAL(Idle)
+CH_ENUM_VAL(Running, "running_mode_with_a_long_descriptive_name")
+CH_ENUM_MAPPER_END(ExplorerMode_mapper)
 
 struct ExplorerEnumSample {
     ExplorerMode mode = Running;
 
     void ArchiveOut(ChArchiveOut& archive_out) {
-        ExplorerMode_mapper mapper;
-        archive_out << CHNVP(mapper(mode), "mode");
+        archive_out << CHNVP(ExplorerMode_mapper(mode), "mode");
     }
 };
 
@@ -291,6 +291,26 @@ void assemble_gear_and_pulleys(ChSystemNSC& sys) {
     sys.AddLink(link_gearAB);
 }
 
+void assemble_spring(ChSystemNSC& system) {
+    system.SetGravitationalAcceleration(ChVector3d(0.0, -9.81, 0.0));
+
+    auto floor = chrono_types::make_shared<ChBody>();
+    floor->SetFixed(true);
+    system.Add(floor);
+
+    auto moving_body = chrono_types::make_shared<ChBody>();
+    moving_body->SetPos(ChVector3d(0.5, -1.0, 0.2));
+    system.Add(moving_body);
+
+    auto spring = chrono_types::make_shared<ChLinkTSDA>();
+    spring->Initialize(floor, moving_body, true, ChVector3d(0, 0, 0), ChVector3d(0, 0.1, 0));
+    spring->SetRestLength(0.8);
+    spring->SetSpringCoefficient(50);
+    spring->SetDampingCoefficient(1);
+    spring->SetActuatorForce(2);
+    system.AddLink(spring);
+}
+
 void assemble_pendulum_visual(ChSystemNSC& system) {
     system.SetGravitationalAcceleration(ChVector3d(0.0, -9.81, 0.0));
 
@@ -503,6 +523,10 @@ TEST(ChArchiveJSON, PendulumVisual) {
 
 TEST(ChArchiveJSON, Gears) {
     create_test(assemble_gear_and_pulleys, ArchiveType::JSON);
+}
+
+TEST(ChArchiveJSON, Spring) {
+    create_test(assemble_spring, ArchiveType::JSON);
 }
 
 TEST(ChArchiveXML, Fourbar) {

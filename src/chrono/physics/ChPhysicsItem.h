@@ -81,8 +81,10 @@ class ChApi ChPhysicsItem : public ChObj {
     virtual void SyncCollisionModels() {}
 
     /// Get the axis-aligned bounding box (AABB) of this object.
-    /// The AABB must enclose all collision models, if any.
-    /// By default, returns an infinite AABB.
+    /// The AABB must enclose all collision models, if any. For an item among the other physics items of an assembly
+    /// (see ChAssembly::GetOtherPhysicsItems()) that is not itself an assembly, the AABB also enters the size of the
+    /// model used by ChSystem::GetAssemblyPositionResidual(): such an item with positions of its own (for example, the
+    /// nodes of a mesh that it owns) should enclose them. By default, returns an inverted (empty) AABB.
     virtual ChAABB GetTotalAABB() const;
 
     /// Get a symbolic 'center' of the object.
@@ -296,6 +298,8 @@ class ChApi ChPhysicsItem : public ChObj {
 
     /// Takes the term C, scale and adds to Qc at given offset:
     ///    Qc += c*C
+    /// A constraint imposed at position level adds c times its residual C(x,t). A constraint imposed at velocity level
+    /// only, a speed relation Cq*v + b(t) = 0 with no position-level form, adds c_vel times its residual Cq*v + b.
     virtual void IntLoadConstraint_C(const unsigned int off,  ///< offset in Qc residual
                                      ChVectorDynamic<>& Qc,   ///< result: the Qc residual, Qc += c*C
                                      const double c,          ///< the scaling factor
@@ -306,6 +310,9 @@ class ChApi ChPhysicsItem : public ChObj {
 
     /// Takes the term Ct, scale and adds to Qc at given offset:
     ///    Qc += c*Ct
+    /// A constraint imposed at position level adds c times the partial derivative of C(x,t) with respect to time. A
+    /// constraint imposed at velocity level only adds c_vel times the term b(t) of its speed relation Cq*v + b(t) = 0.
+    /// For both, Cq*v + Ct = 0 is the velocity-level constraint equation.
     virtual void IntLoadConstraint_Ct(const unsigned int off,  ///< offset in Qc residual
                                       ChVectorDynamic<>& Qc,   ///< result: the Qc residual, Qc += c*Ct
                                       const double c,          ///< the scaling factor

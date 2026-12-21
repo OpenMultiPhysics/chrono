@@ -21,8 +21,18 @@
 namespace chrono {
 
 /// Class for defining a clutch or a brake (1D model) between two one-degree-of-freedom parts.
-/// The torque limits are enforced only by VI solvers (e.g. PSOR, APGD). With a direct linear solver, a clutch that
-/// can transmit a nonzero torque acts as a rigid lock; a clutch that cannot (zero modulation) is free.
+/// The clutch transmits any torque within its limits without slipping; otherwise it slips and transmits the limit
+/// torque, against the slip. The VI solvers (ChSolverVI: PSOR, APGD, BB, ADMM and the others) solve the clutch as a
+/// constraint with a bounded reaction, within each step. The linear solvers (ChSolverLS: the direct and the Krylov
+/// solvers) solve equalities only. With them, the clutch is either stuck (the relative rotation of the two shafts is
+/// held) or slipping (the limit torque acts against the slip) for a whole step, as decided at the start of the step: it
+/// starts slipping when its reaction exceeded the same limit in the last two steps, and sticks again when the slip
+/// stopped or reversed, unless the torque needed to hold the shafts exceeds a limit (estimated from the relative
+/// acceleration of the shafts in the last step and from their inertias). A change then lags by one or two steps. With a
+/// direct solver, a stuck clutch is slightly compliant (relative to the inertias of its shafts), so that stuck couplings
+/// that over-constrain their shafts, such as a locked differential with both brakes of its axle, can still be solved.
+/// With HHT, the shaft speeds oscillate for some tens of steps after the clutch sticks, strongly so when an imposed
+/// motion acts through it; the implicit Euler integrators show no such oscillation.
 class ChApi ChShaftsClutch : public ChShaftsCouple {
   public:
     ChShaftsClutch();
@@ -32,9 +42,8 @@ class ChApi ChShaftsClutch : public ChShaftsCouple {
     /// "Virtual" copy constructor (covariant return type).
     virtual ChShaftsClutch* Clone() const override { return new ChShaftsClutch(*this); }
 
-    /// Number of scalar constraints.
-    /// This is 0 when the clutch is disabled or cannot transmit any torque (zero modulation or zero torque limits).
-    virtual unsigned int GetNumConstraintsBilateral() override { return IsEngaged() ? 1 : 0; }
+    /// Number of scalar constraints, for statistical reasons
+    virtual unsigned int GetNumConstraintsBilateral() override { return 1; }
 
     /// Disable this element (disable constraints).
     void SetDisabled(bool val) { active = !val; }
@@ -62,8 +71,6 @@ class ChApi ChShaftsClutch : public ChShaftsCouple {
     /// Set the user modulation of the torque (or brake, if you use it between a fixed shaft and a free shaft).
     /// The modulation must range from 0 (switched off) to 1 (max torque). Default is 1, when clutch is created.
     /// You can update this during integration loop to simulate the pedal pushing by the driver.
-    /// A change between zero and nonzero modulation changes the number of constraints, so it must be made between
-    /// time steps.
     void SetModulation(double mm) { modulation = std::max(std::min(mm, 1.0), 0.0); }
 
     /// Get the the user modulation.
@@ -77,6 +84,10 @@ class ChApi ChShaftsClutch : public ChShaftsCouple {
 
     /// Get the actual slippage acceleration of the clutch, in terms of accel. of shaft 1 with respect to 2.
     double GetSlippageDt2() const { return GetRelativePosDt2(); }
+
+    /// Return true if the clutch slips in the current step, as decided at its start.
+    /// This state exists only with a linear solver (see the class description); with a VI solver, this returns false.
+    bool IsSlipping() const { return m_linear && m_slipping; }
 
     /// Get the reaction torque exchanged between the two shafts, considered as applied to the 1st axis.
     virtual double GetReaction1() const override { return torque_react; }
@@ -96,6 +107,12 @@ class ChApi ChShaftsClutch : public ChShaftsCouple {
     /// Method to allow deserialization of transient data from archives.
     virtual void ArchiveIn(ChArchiveIn& archive_in) override;
 
+    /// Save the stick and slip state used with linear solvers.
+    virtual void SaveInternalState(ChCheckpointWriter& writer) const override;
+
+    /// Load the stick and slip state used with linear solvers.
+    virtual void LoadInternalState(ChCheckpointReader& reader) override;
+
   private:
     bool active;
 
@@ -105,10 +122,16 @@ class ChApi ChShaftsClutch : public ChShaftsCouple {
     double torque_react;                     ///< reaction torque
     ChConstraintTwoGenericBoxed constraint;  ///< used as an interface to the solver
 
-    /// Check if the clutch can transmit a nonzero torque. Otherwise, its constraint is not included in the system.
-    /// The torque limits are imposed only as bounds on the multiplier, which are enforced by the projection step of VI
-    /// solvers, so a direct solver (or ADMM) would treat the constraint as a rigid lock even with zero bounds.
-    bool IsEngaged() const { return active && modulation > 0 && (minT != 0 || maxT != 0); }
+    // Stick and slip state, used with linear solvers only (decided in Setup, at the start of each step)
+    bool m_linear;           ///< the solver of the system is a linear solver
+    bool m_slipping;         ///< slipping in the current step
+    int m_slip_direction;    ///< sign of the slip speed while slipping
+    int m_overload;          ///< limit exceeded by the reaction in the last stuck step (1 upper, -1 lower, 0 none)
+    double m_stick_angle;    ///< relative rotation held while stuck
+    double m_decision_time;  ///< time of the last decision
+
+    /// Decide whether the clutch is stuck or slipping in the step that starts (linear solvers only).
+    virtual void Setup() override;
 
     virtual void Update(double time, UpdateFlags update_flags) override;
 

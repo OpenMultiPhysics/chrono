@@ -26,10 +26,10 @@ namespace chrono {
 
 // -----------------------------------------------------------------------------
 
-/// Helper class for lumping parameters
-class ChLumpingParms {
+/// Helper class for penalty-based constraint parameters
+class ChConstrParms {
   public:
-    ChLumpingParms(double Ck = 1000, double Cr = 0) : Ck_penalty(Ck), Cr_penalty(Cr), error(0) {};
+    ChConstrParms(double Ck = 1000, double Cr = 0) : Ck_penalty(Ck), Cr_penalty(Cr), error(0) {};
     double Ck_penalty;  // stiffness penalty for constraints if any
     double Cr_penalty;  // damping penalty for constraints if any
     double error;       // store here the error done when trying lumping masses
@@ -127,7 +127,7 @@ class ChApi ChIntegrable {
                             const double dt,                   ///< timestep (if needed, e.g. in NSC)
                             bool force_state_scatter,          ///< if false, y and T are not scattered to the system
                             UpdateFlags update_flags,           ///< flags used in case of an update
-                            ChLumpingParms* lumping = nullptr  ///< use lumped masses to avoid inverting a mass matrix
+                            ChConstrParms* c_penalty = nullptr  ///< use penalty-based compliant constraints, e.g. to allow for diagonal lumped mass solvers
                             ) = 0;
 
     /// Increment state array: y_new = y + Dy.
@@ -224,7 +224,7 @@ class ChApi ChIntegrable {
     /// Increment a vector Qc (usually the residual in a Newton Raphson iteration
     /// for solving an implicit integration step, constraint part) with the term C:
     ///    Qc += c*C
-    /// Default implementation: no explicit constraints (any constraint is resolved within StateSolve), no-op.
+    /// Constraints imposed at velocity level only add c_vel times the residual of their speed relation Cq*v + b = 0.
     virtual void LoadConstraint_C(ChVectorDynamic<>& Qc,        ///< result: the Qc residual, Qc += c*C
                                   const double c,               ///< scaling factor
                                   const double c_vel,           ///< scaling factor for constraints at speed level
@@ -235,7 +235,7 @@ class ChApi ChIntegrable {
     /// Increment a vector Qc (usually the residual in a Newton Raphson iteration
     /// for solving an implicit integration step, constraint part) with the term Ct = partial derivative dC/dt:
     ///    Qc += c*Ct
-    /// Default implementation: no explicit constraints (any constraint is resolved within StateSolve), no-op.
+    /// Constraints imposed at velocity level only add c_vel times the term b of their speed relation Cq*v + b = 0.
     virtual void LoadConstraint_Ct(ChVectorDynamic<>& Qc,  ///< result: the Qc residual, Qc += c*Ct
                                    const double c,         ///< a scaling factor
                                    const double c_vel      ///< scaling factor for constraints at speed level
@@ -306,7 +306,8 @@ class ChApi ChIntegrableIIorder : public ChIntegrable {
     ///
     /// This default implementation uses the same functions already used for implicit integration.
     /// It takes the bias of the acceleration-level constraint equations from LoadConstraint_Bias, which avoids an
-    /// analytical expression at the cost of three StateScatter updates (with the given update flags).
+    /// analytical expression at the cost of three StateScatter updates (with the given update flags). The bias comes from
+    /// central differences over a hundredth of the time step, so that its accuracy does not depend on the time unit.
     virtual bool StateSolveA(ChStateDelta& Dvdt,        ///< result: computed a for a=dv/dt
                              ChVectorDynamic<>& L,      ///< result: computed Lagrange multipliers
                              const ChState& x,          ///< current state, x
@@ -315,7 +316,7 @@ class ChApi ChIntegrableIIorder : public ChIntegrable {
                              const double dt,           ///< time step (if needed)
                              bool force_state_scatter,  ///< if true, scatter x and v to the system
                              UpdateFlags update_flags,   ///< flags used in case of an update
-                             ChLumpingParms* lumping = nullptr  ///< use lumped masses to avoid inverting a mass matrix
+                             ChConstrParms* c_penalty = nullptr  ///< use penalty-based compliant constraints, e.g. to allow for diagonal lumped mass solvers
     );
 
     /// Increment state array:  x_new = x + dx    for x in    Y = {x, dx/dt}
@@ -446,7 +447,7 @@ class ChApi ChIntegrableIIorder : public ChIntegrable {
     /// Increment a vector Qc (usually the residual in a Newton Raphson iteration
     /// for solving an implicit integration step, constraint part) with the term C:
     ///    Qc += c*C
-    /// Default implementation: no explicit constraints, no-op.
+    /// Constraints imposed at velocity level only add c_vel times the residual of their speed relation Cq*v + b = 0.
     virtual void LoadConstraint_C(ChVectorDynamic<>& Qc,        ///< result: the Qc residual, Qc += c*C
                                   const double c,               ///< scaling factor
                                   const double c_vel,           ///< scaling factor for constraints at speed level
@@ -459,7 +460,7 @@ class ChApi ChIntegrableIIorder : public ChIntegrable {
     /// Increment a vector Qc (usually the residual in a Newton Raphson iteration
     /// for solving an implicit integration step, constraint part) with the term Ct = partial derivative dC/dt:
     ///    Qc += c*Ct
-    /// Default implementation: no explicit constraints, no-op.
+    /// Constraints imposed at velocity level only add c_vel times the term b of their speed relation Cq*v + b = 0.
     virtual void LoadConstraint_Ct(ChVectorDynamic<>& Qc,  ///< result: the Qc residual, Qc += c*Ct
                                    const double c,         ///< a scaling factor
                                    const double c_vel      ///< scaling factor for constraints at speed level
@@ -477,12 +478,21 @@ class ChApi ChIntegrableIIorder : public ChIntegrable {
 
     /// Increment a vector Qc with the bias b of the acceleration-level constraint equations Cq*a + b = 0.
     ///    Qc += c*b
-    /// For a constraint at position level, b is the derivative of the velocity residual Cq*v + Ct along the motion at
-    /// fixed v. For a constraint at speed level, b is the derivative of the constraint itself (the Jacobian of such a
-    /// constraint must not depend on x). Both are obtained by central differences, with the states (x + delta*v, v,
-    /// T + delta) and (x - delta*v, v, T - delta), delta = 1e-6, scattered to the system with the given update flags
-    /// (which must include the Jacobians); the state (x, v, T) is scattered back at the end. The roundoff error in b is
-    /// about eps*|Cq*v|/delta, with eps the machine precision.
+    /// The bias b is the derivative of the velocity residual Cq*v + Ct along the motion at fixed v. For a constraint
+    /// imposed at velocity level only, Ct is the term of its speed relation that is not Cq*v (see LoadConstraint_Ct), so
+    /// that this residual is the speed relation itself. The bias is obtained by finite differences: the states
+    /// (x + s*v, v, T + s) at two times s are scattered to the system with the given update flags (which must include the
+    /// Jacobians), and the state (x, v, T) is scattered back at the end.
+    /// - If look_ahead is true, s = 2*interval and s = interval. No state before the current one is used, so b is the
+    ///   derivative with which the motion continues, also where the command of a motor starts, or its acceleration jumps.
+    /// - Otherwise, s = interval and s = -interval (central differences). At a jump of the acceleration, b is the mean of
+    ///   the values before and after it, which suits an integrator with stages at both ends of its steps.
+    ///
+    /// The interval must be short compared with the time scale of the motion. If there is a time step, use a small
+    /// fraction of it, so that the interval follows the time unit of the model. Otherwise, pass 0 to use 1e-6. The
+    /// interval is never shorter than 1e-12*|T|, which is well above the spacing of the representable times. For a motion
+    /// with the rate w, the truncation error of b is about (w*interval)^2/3 (a half of it for central differences), and the
+    /// roundoff error is a few times eps/(w*interval), relative to b, with eps the machine precision.
     /// With c = 1, a vector Qc = b passed to StateSolveCorrection (with factors 1, 0, 0) gives the accelerations and
     /// Lagrange multipliers at the state (x, v, T).
     virtual void LoadConstraint_Bias(ChVectorDynamic<>& Qc,    ///< result: the Qc residual, Qc += c*b
@@ -490,6 +500,8 @@ class ChApi ChIntegrableIIorder : public ChIntegrable {
                                      const ChStateDelta& v,    ///< current state, v part
                                      const double T,           ///< current time T
                                      const double c,           ///< a scaling factor
+                                     const double interval,    ///< time interval of the differences (0: 1e-6)
+                                     bool look_ahead,          ///< if true, use only states ahead of the current one
                                      UpdateFlags update_flags  ///< flags for the updates of the perturbed states
     );
 
@@ -555,7 +567,7 @@ class ChApi ChIntegrableIIorder : public ChIntegrable {
                             const double dt,                   ///< time step (if needed, e.g. in NSC)
                             bool force_state_scatter,          ///< if true, scatter x and v to the system
                             UpdateFlags update_flags,           ///< flags used in case of an update
-                            ChLumpingParms* lumping = nullptr  ///< use lumped masses to avoid inverting a mass matrix
+                            ChConstrParms* c_penalty = nullptr  ///< use penalty-based compliant constraints, e.g. to allow for diagonal lumped mass solvers
                             ) override;
 
     /// Override of method for Ist order implicit integrators, for the 1st order form y = {x,v}, dy/dt = {v,a}.

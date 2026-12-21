@@ -53,19 +53,24 @@
 #include "chrono/functions/ChFunctionSine.h"
 #include "chrono/solver/ChDirectSolverLS.h"
 #include "chrono/timestepper/ChTimestepperHHT.h"
-#include "chrono/fea/ChMesh.h"
-#include "chrono/fea/ChBuilderBeam.h"
-#include "chrono/fea/ChBeamSectionCosserat.h"
-#include "chrono/fea/ChElementBeamANCF_3243.h"
-#include "chrono/fea/ChElementBeamIGA.h"
-#include "chrono/fea/ChLinkNodeFrame.h"
-#include "chrono/fea/ChLinkNodeSlopeFrame.h"
 #include "chrono/input_output/ChCheckpointASCII.h"
+
+#ifdef CHRONO_FEA
+    #include "chrono/fea/ChMesh.h"
+    #include "chrono/fea/ChBuilderBeam.h"
+    #include "chrono/fea/ChBeamSectionCosserat.h"
+    #include "chrono/fea/ChElementBeamANCF_3243.h"
+    #include "chrono/fea/ChElementBeamIGA.h"
+    #include "chrono/fea/ChLinkNodeFrame.h"
+    #include "chrono/fea/ChLinkNodeSlopeFrame.h"
+#endif
 
 #include "gtest/gtest.h"
 
 using namespace chrono;
+#ifdef CHRONO_FEA
 using namespace chrono::fea;
+#endif
 
 const std::string out_dir = GetChronoTestOutputPath() + "/ch_checkpoint/";
 
@@ -100,20 +105,6 @@ static double StateDiff(ChSystem& a, ChSystem& b) {
     a.StateGather(xa, va, t);
     b.StateGather(xb, vb, t);
     return std::max((xa - xb).cwiseAbs().maxCoeff(), (va - vb).cwiseAbs().maxCoeff());
-}
-
-// Sum of accumulated plastic strains over all IGA beam elements in the system
-static double PlasticStrain(ChSystem& sys) {
-    double sum = 0;
-    for (const auto& mesh : sys.GetAssembly().GetMeshes()) {
-        for (const auto& element : mesh->GetElements()) {
-            if (auto iga = std::dynamic_pointer_cast<ChElementBeamIGA>(element)) {
-                for (const auto& data : iga->GetPlasticData())
-                    sum += std::abs(data->p_strain_acc);
-            }
-        }
-    }
-    return sum;
 }
 
 // Copy a SYSTEM checkpoint file without its last line (accelerations and internal state), as in older files
@@ -167,6 +158,8 @@ static void RunSystemRestart(ChSystem& sys1,
 }
 
 // -----------------------------------------------------------------------------
+
+#ifdef CHRONO_FEA
 
 // ANCF 3243 cantilever with a constant tip load
 static void BuildANCF(ChSystem& sys) {
@@ -268,6 +261,55 @@ static void BuildYieldingIGA(ChSystem& sys) {
     sys.Add(motor);
 }
 
+// Sum of accumulated plastic strains over all IGA beam elements in the system
+static double PlasticStrain(ChSystem& sys) {
+    double sum = 0;
+    for (const auto& mesh : sys.GetAssembly().GetMeshes()) {
+        for (const auto& element : mesh->GetElements()) {
+            if (auto iga = std::dynamic_pointer_cast<ChElementBeamIGA>(element)) {
+                for (const auto& data : iga->GetPlasticData())
+                    sum += std::abs(data->p_strain_acc);
+            }
+        }
+    }
+    return sum;
+}
+
+// Rigid pendulum on a revolute joint, with an ANCF cable clamped to its tip (joint and node constraints)
+static void BuildPendulumCable(ChSystem& sys) {
+    sys.SetGravitationalAcceleration(ChVector3d(0, -9.81, 0));
+
+    auto ground = chrono_types::make_shared<ChBody>();
+    ground->SetFixed(true);
+    sys.Add(ground);
+
+    auto arm = chrono_types::make_shared<ChBody>();
+    arm->SetMass(2);
+    arm->SetInertiaXX(ChVector3d(0.01, 0.1, 0.1));
+    arm->SetPos(ChVector3d(0.25, 0, 0));
+    sys.Add(arm);
+
+    auto revolute = chrono_types::make_shared<ChLinkLockRevolute>();
+    revolute->Initialize(ground, arm, ChFrame<>(ChVector3d(0, 0, 0), QUNIT));
+    sys.Add(revolute);
+
+    auto mesh = chrono_types::make_shared<ChMesh>();
+    auto section = chrono_types::make_shared<ChBeamSectionCableANCF>();
+    section->SetDiameter(0.01);
+    section->SetYoungModulus(1e8);
+    ChBuilderCableANCF builder;
+    builder.BuildBeam(mesh, section, 8, ChVector3d(0.5, 0, 0), ChVector3d(1.0, 0, 0));
+    sys.Add(mesh);
+
+    auto node = builder.GetLastBeamNodes().front();
+    auto point = chrono_types::make_shared<ChLinkNodeFrame>();
+    point->Initialize(node, arm);
+    sys.Add(point);
+    auto direction = chrono_types::make_shared<ChLinkNodeSlopeFrame>();
+    direction->Initialize(node, arm);
+    sys.Add(direction);
+}
+
 // Planar pendulum modeled as a DAE (3 states, 2 algebraic constraints)
 class PendulumDAE : public ChExternalDynamicsDAE {
   public:
@@ -309,6 +351,8 @@ class PendulumDAE : public ChExternalDynamicsDAE {
   private:
     double g, L, m, I;
 };
+
+#endif
 
 // TSDA force with a first-order lag: the force s follows a linear spring-damper force through s' = (f - s) / tau
 class LaggedForceODE : public ChLinkTSDA::ODE {
@@ -400,41 +444,6 @@ static ChAssembly::Components SpringsAndMotorComponents(ChSystem& sys) {
             c.joints.push_back(std::dynamic_pointer_cast<ChLink>(link));
     }
     return c;
-}
-
-// Rigid pendulum on a revolute joint, with an ANCF cable clamped to its tip (joint and node constraints)
-static void BuildPendulumCable(ChSystem& sys) {
-    sys.SetGravitationalAcceleration(ChVector3d(0, -9.81, 0));
-
-    auto ground = chrono_types::make_shared<ChBody>();
-    ground->SetFixed(true);
-    sys.Add(ground);
-
-    auto arm = chrono_types::make_shared<ChBody>();
-    arm->SetMass(2);
-    arm->SetInertiaXX(ChVector3d(0.01, 0.1, 0.1));
-    arm->SetPos(ChVector3d(0.25, 0, 0));
-    sys.Add(arm);
-
-    auto revolute = chrono_types::make_shared<ChLinkLockRevolute>();
-    revolute->Initialize(ground, arm, ChFrame<>(ChVector3d(0, 0, 0), QUNIT));
-    sys.Add(revolute);
-
-    auto mesh = chrono_types::make_shared<ChMesh>();
-    auto section = chrono_types::make_shared<ChBeamSectionCableANCF>();
-    section->SetDiameter(0.01);
-    section->SetYoungModulus(1e8);
-    ChBuilderCableANCF builder;
-    builder.BuildBeam(mesh, section, 8, ChVector3d(0.5, 0, 0), ChVector3d(1.0, 0, 0));
-    sys.Add(mesh);
-
-    auto node = builder.GetLastBeamNodes().front();
-    auto point = chrono_types::make_shared<ChLinkNodeFrame>();
-    point->Initialize(node, arm);
-    sys.Add(point);
-    auto direction = chrono_types::make_shared<ChLinkNodeSlopeFrame>();
-    direction->Initialize(node, arm);
-    sys.Add(direction);
 }
 
 // Angle of the RSDA in the model built by BuildSpringsAndMotor (including full turns)
@@ -534,6 +543,8 @@ static std::vector<double> GearRotations(ChSystem& sys) {
 
 // -----------------------------------------------------------------------------
 
+#ifdef CHRONO_FEA
+
 TEST(ChCheckpoint, system_ANCF) {
     ChSystemSMC sys1, sys2;
     RunSystemRestart(sys1, sys2, BuildANCF, 500, 500, 1e-3, "ancf.txt");
@@ -605,6 +616,8 @@ TEST(ChCheckpoint, component_mesh_and_item) {
     EXPECT_EQ(StateDiff(sys1, sys2), 0);
 }
 
+#endif
+
 TEST(ChCheckpoint, system_springs_and_motor) {
     ChSystemSMC sys1, sys2;
     RunSystemRestart(sys1, sys2, BuildSpringsAndMotor, 500, 500, 1e-3, "springs.txt");
@@ -653,6 +666,8 @@ TEST(ChCheckpoint, component_springs_and_motor) {
     EXPECT_EQ(StateDiff(sys1, sys2), 0);
 }
 
+#ifdef CHRONO_FEA
+
 TEST(ChCheckpoint, system_ANCF_HHT) {
     ChSystemSMC sys1, sys2;
     RunSystemRestart(sys1, sys2, BuildANCF, 500, 500, 1e-3, "ancf_hht.txt", false, ChTimestepper::Type::HHT);
@@ -664,6 +679,8 @@ TEST(ChCheckpoint, system_constrained_HHT) {
     RunSystemRestart(sys1, sys2, BuildPendulumCable, 500, 500, 1e-3, "pendulum_hht.txt", false, ChTimestepper::Type::HHT);
     EXPECT_EQ(StateDiff(sys1, sys2), 0);
 }
+
+#endif
 
 TEST(ChCheckpoint, system_gears) {
     ChSystemSMC sys1, sys2;
@@ -708,6 +725,8 @@ TEST(ChCheckpoint, component_gears) {
     EXPECT_EQ(GearRotations(sys1), GearRotations(sys2));
     EXPECT_EQ(StateDiff(sys1, sys2), 0);
 }
+
+#ifdef CHRONO_FEA
 
 TEST(ChCheckpoint, mismatched_system) {
     ChSystemSMC sys1, sys2;
@@ -831,3 +850,5 @@ TEST(ChCheckpoint, stream_repeated_rollback) {
     EXPECT_NEAR(body->GetPosDt().y(), -g * n * step, 1e-12);
     EXPECT_NEAR(body->GetPos().y(), -g * step * step * n * (n + 1) / 2, 1e-12);
 }
+
+#endif

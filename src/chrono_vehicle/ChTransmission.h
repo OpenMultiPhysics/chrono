@@ -21,6 +21,8 @@
 
 #include <vector>
 
+#include "chrono/physics/ChShaft.h"
+
 #include "chrono_vehicle/ChApiVehicle.h"
 #include "chrono_vehicle/ChChassis.h"
 #include "chrono_vehicle/ChPart.h"
@@ -115,6 +117,12 @@ class CH_VEHICLE_API ChTransmission : public ChPart {
     /// output motorshaft speed is the driveshaft speed divided by the gear ratio. This function is called after
     /// initialization. This default implementation does nothing.
     virtual void InitializeShaftSpeeds(double driveshaft_speed) {}
+
+    /// Connect the transmission output to the given shaft of the driveline, after initialization.
+    /// Return false if the transmission has no output shaft; it then exchanges torque and speed with the driveline at
+    /// each synchronization (default). A transmission connected to the driveline ignores the driveline speed passed to
+    /// Synchronize, and the driveline receives no torque from the powertrain assembly.
+    virtual bool ConnectDriveshaft(std::shared_ptr<ChShaft> driveline_shaft) { return false; }
 
     /// Update the transmission system at the current time.
     /// The motorshaft torque represents the input to the transmission from the engine system.

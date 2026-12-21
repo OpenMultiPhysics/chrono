@@ -65,7 +65,7 @@ class HarmonicOscillator : public ChIntegrableIIorder {
                              const double dt,
                              bool force_state_scatter,
                              UpdateFlags update_flags,
-                             ChLumpingParms* lumping = nullptr) override {
+                             ChConstrParms* lumping = nullptr) override {
         if (force_state_scatter)
             StateScatter(x, v, T, update_flags);
         Dvdt(0) = -m_w * m_w * m_x;
@@ -106,7 +106,7 @@ class TimeForcedParticle : public ChIntegrableIIorder {
                              const double dt,
                              bool force_state_scatter,
                              UpdateFlags update_flags,
-                             ChLumpingParms* lumping = nullptr) override {
+                             ChConstrParms* lumping = nullptr) override {
         if (force_state_scatter)
             StateScatter(x, v, T, update_flags);
         Dvdt(0) = std::cos(m_w * m_T);

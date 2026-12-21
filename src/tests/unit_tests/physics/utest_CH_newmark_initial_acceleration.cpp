@@ -10,9 +10,10 @@
 //
 // =============================================================================
 //
-// Unit tests verifying that ChTimestepperNewmark computes consistent initial
-// accelerations A(0) via StateSolveA when no prior acceleration history exists
-// (first step, DOF-count change, or external time reset).
+// Unit tests verifying that ChTimestepperNewmark achieves second-order accuracy
+// when starting from consistent initial accelerations A(0) assembled via
+// DoAssembly(AssemblyAnalysis::Level::ACCELERATION) and resets acceleration
+// history on DOF-count change or external time reset.
 //
 // =============================================================================
 
@@ -101,6 +102,8 @@ TEST(ChTimestepperNewmarkInitialAcceleration, harmonic_oscillator_second_order) 
         spring->IsStiff(true);
         sys.AddLink(spring);
 
+        EXPECT_EQ(sys.DoAssembly(AssemblyAnalysis::Level::ACCELERATION), AssemblyAnalysis::ExitFlag::SUCCESS);
+
         double max_err = 0.0;
         const int nsteps = static_cast<int>(std::lround(t_end / dt));
         for (int step = 1; step <= nsteps; ++step) {
@@ -155,6 +158,8 @@ TEST(ChTimestepperNewmarkInitialAcceleration, torque_free_rotor_first_step_and_s
         body->SetAngVelLocal(ChVector3d(wt, 0.0, w3));
         sys.AddBody(body);
 
+        ASSERT_EQ(sys.DoAssembly(AssemblyAnalysis::Level::ACCELERATION), AssemblyAnalysis::ExitFlag::SUCCESS);
+
         sys.DoStepDynamics(dt);
         const ChVector3d w = body->GetAngVelLocal();
         const ChVector3d w_exact(wt * std::cos(W * dt), -wt * std::sin(W * dt), w3);
@@ -182,6 +187,8 @@ TEST(ChTimestepperNewmarkInitialAcceleration, torque_free_rotor_first_step_and_s
         body->SetInertiaXX(ChVector3d(I1, I1, I3));
         body->SetAngVelLocal(ChVector3d(wt, 0.0, w3));
         sys.AddBody(body);
+
+        EXPECT_EQ(sys.DoAssembly(AssemblyAnalysis::Level::ACCELERATION), AssemblyAnalysis::ExitFlag::SUCCESS);
 
         double max_err = 0.0;
         max_L_err = 0.0;
@@ -249,6 +256,8 @@ TEST(ChTimestepperNewmarkInitialAcceleration, pendulum_moving_start_second_order
         auto joint = chrono_types::make_shared<ChLinkLockRevolute>();
         joint->Initialize(ground, ball, ChFrame<>(VNULL, QuatFromAngleX(-CH_PI_2)));
         sys.AddLink(joint);
+
+        EXPECT_EQ(sys.DoAssembly(AssemblyAnalysis::Level::ACCELERATION), AssemblyAnalysis::ExitFlag::SUCCESS);
 
         double max_err = 0.0;
         max_viol = 0.0;
@@ -326,16 +335,19 @@ TEST(ChTimestepperNewmarkInitialAcceleration, time_reset_and_dof_change_recomput
     spring->SetSpringCoefficient(k);
     sys.AddLink(spring);
 
+    ASSERT_EQ(sys.DoAssembly(AssemblyAnalysis::Level::ACCELERATION), AssemblyAnalysis::ExitFlag::SUCCESS);
+
     for (int i = 0; i < nsteps; ++i)
         sys.DoStepDynamics(dt);
     const double x_ref = mass->GetPos().x();
     const double v_ref = mass->GetPosDt().x();
 
-    // Reset state and time on the same system/timestepper; Newmark must recompute A(0) != 0 and match bit-for-bit.
+    // Reset state and time on the same system/timestepper; Newmark must clear stale a_vel and match bit-for-bit.
     sys.SetChTime(0.0);
     mass->SetPos(ChVector3d(l0 + amp, 0.0, 0.0));
     mass->SetPosDt(VNULL);
     mass->SetPosDt2(VNULL);
+    ASSERT_EQ(sys.DoAssembly(AssemblyAnalysis::Level::ACCELERATION), AssemblyAnalysis::ExitFlag::SUCCESS);
 
     for (int i = 0; i < nsteps; ++i)
         sys.DoStepDynamics(dt);
@@ -343,7 +355,7 @@ TEST(ChTimestepperNewmarkInitialAcceleration, time_reset_and_dof_change_recomput
     EXPECT_NEAR(mass->GetPos().x(), x_ref, 1e-13);
     EXPECT_NEAR(mass->GetPosDt().x(), v_ref, 1e-12);
 
-    // Add a second stretched mass-spring oscillator mid-run (DOF-count change); Newmark must recompute initial A.
+    // Add a second stretched mass-spring oscillator mid-run (DOF-count change); Newmark must clear stale a_vel.
     auto mass2 = chrono_types::make_shared<ChBody>();
     mass2->SetMass(m);
     mass2->SetPos(ChVector3d(l0 + amp, 1.0, 0.0));
@@ -354,6 +366,8 @@ TEST(ChTimestepperNewmarkInitialAcceleration, time_reset_and_dof_change_recomput
     spring2->SetRestLength(l0);
     spring2->SetSpringCoefficient(k);
     sys.AddLink(spring2);
+
+    ASSERT_EQ(sys.DoAssembly(AssemblyAnalysis::Level::ACCELERATION), AssemblyAnalysis::ExitFlag::SUCCESS);
 
     sys.DoStepDynamics(dt);
     const double v2_exact = -amp * omega * std::sin(omega * dt);

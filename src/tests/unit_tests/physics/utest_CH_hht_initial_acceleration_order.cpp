@@ -13,7 +13,8 @@
 // Unit tests verifying that ChTimestepperHHT achieves second-order accuracy O(h^2)
 // when starting from a state with nonzero initial acceleration a(0) != 0 (e.g.,
 // released from rest away from equilibrium, nonzero initial gyroscopic torque,
-// or nonzero constraint reactions / quadratic-velocity bias).
+// or nonzero constraint reactions / quadratic-velocity bias) assembled via
+// DoAssembly(AssemblyAnalysis::Level::ACCELERATION).
 //
 // Because HHT uses a_n in the Newmark kinematic formulas and (f_n + Cq'*l_n) in
 // the -alpha/(1+alpha) residual term, leaving A_0 = 0 or L_0 = 0 introduces an
@@ -119,6 +120,8 @@ PendulumResult RunPendulumHHT(double dt, double th0, double w0) {
     joint->Initialize(ground, ball, ChFrame<>(VNULL, QuatFromAngleX(-CH_PI_2)));
     sys.AddLink(joint);
 
+    EXPECT_EQ(sys.DoAssembly(AssemblyAnalysis::Level::ACCELERATION), AssemblyAnalysis::ExitFlag::SUCCESS);
+
     PendulumResult res;
     double th_ref = th0;
     double w_ref = w0;
@@ -177,6 +180,8 @@ TEST(ChTimestepperHHTInitialAcceleration, harmonic_oscillator_from_rest_second_o
         spring->SetSpringCoefficient(k);
         spring->IsStiff(true);
         sys.AddLink(spring);
+
+        EXPECT_EQ(sys.DoAssembly(AssemblyAnalysis::Level::ACCELERATION), AssemblyAnalysis::ExitFlag::SUCCESS);
 
         double max_err = 0.0;
         const int nsteps = static_cast<int>(std::lround(t_end / dt));
@@ -241,16 +246,19 @@ TEST(ChTimestepperHHTInitialAcceleration, time_reset_recomputes_initial_accelera
     spring->SetSpringCoefficient(k);
     sys.AddLink(spring);
 
+    ASSERT_EQ(sys.DoAssembly(AssemblyAnalysis::Level::ACCELERATION), AssemblyAnalysis::ExitFlag::SUCCESS);
+
     for (int i = 0; i < nsteps; ++i)
         sys.DoStepDynamics(dt);
     const double x_ref = mass->GetPos().x();
     const double v_ref = mass->GetPosDt().x();
 
-    // Reset state and time on the same system/timestepper; HHT must recompute a(0) != 0 and match bit-for-bit.
+    // Reset state and time on the same system/timestepper; HHT must clear stale a_vel and match bit-for-bit.
     sys.SetChTime(0.0);
     mass->SetPos(ChVector3d(l0 + amp, 0.0, 0.0));
     mass->SetPosDt(VNULL);
     mass->SetPosDt2(VNULL);
+    ASSERT_EQ(sys.DoAssembly(AssemblyAnalysis::Level::ACCELERATION), AssemblyAnalysis::ExitFlag::SUCCESS);
 
     for (int i = 0; i < nsteps; ++i)
         sys.DoStepDynamics(dt);
@@ -335,6 +343,8 @@ TEST(ChTimestepperHHTInitialAcceleration, torque_free_symmetric_body_second_orde
         body->SetAngVelLocal(ChVector3d(wt, 0.0, w3));
         sys.AddBody(body);
 
+        EXPECT_EQ(sys.DoAssembly(AssemblyAnalysis::Level::ACCELERATION), AssemblyAnalysis::ExitFlag::SUCCESS);
+
         double max_err = 0.0;
         const int nsteps = static_cast<int>(std::lround(t_end / dt));
         for (int k = 1; k <= nsteps; ++k) {
@@ -394,6 +404,8 @@ TEST(ChTimestepperHHTInitialAcceleration, ramp_speed_motor_initial_acceleration_
         motor->SetSpeedFunction(chrono_types::make_shared<ChFunctionRamp>(w0, k_acc));
         motor->AvoidAngleDrift(true);
         sys.AddLink(motor);
+
+        EXPECT_EQ(sys.DoAssembly(AssemblyAnalysis::Level::ACCELERATION), AssemblyAnalysis::ExitFlag::SUCCESS);
 
         double max_angle_err = 0.0;
         const int nsteps = static_cast<int>(std::lround(t_end / dt));
@@ -477,6 +489,8 @@ TEST(ChTimestepperHHTInitialAcceleration, checkpoint_rollback_preserves_time_and
     std::shared_ptr<ChTimestepperHHT> h_ref, h_chk;
     auto sys_ref = build_osc(b_ref, h_ref);
     auto sys_chk = build_osc(b_chk, h_chk);
+    ASSERT_EQ(sys_ref->DoAssembly(AssemblyAnalysis::Level::ACCELERATION), AssemblyAnalysis::ExitFlag::SUCCESS);
+    ASSERT_EQ(sys_chk->DoAssembly(AssemblyAnalysis::Level::ACCELERATION), AssemblyAnalysis::ExitFlag::SUCCESS);
 
     // Advance both systems to t = 2*dt, then apply an external trial load on step 3.
     for (int k = 0; k < 2; ++k) {

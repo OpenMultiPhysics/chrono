@@ -42,17 +42,17 @@ using namespace chrono;
 // Serializing enums to ascii 'human readable' strings is possible by means
 // of the three macros CH_ENUM_MAPPER_BEGIN CH_ENUM_VAL CH_ENUM_MAPPER_END.
 // Use them as in the following example - possibly implement it right after your enums.
-// After this, you have a class called "MyEnum_mapper", inherited
-// from ChEnumMapper, and you can use it for converting enums from/to strings.
+// After this, you have an object called "MyEnum_mapper", inherited
+// and you can use it for converting enums from/to strings.
 // If you forget one of the CH_ENUM_VAL, the correspondent enum value will
 // be simply converted to a string with a number, and all will work fine.
 enum myEnum { ATHLETIC = 0, SKINNY = 3, FAT };
 
-CH_ENUM_MAPPER_BEGIN(myEnum);
-CH_ENUM_VAL(ATHLETIC);
-CH_ENUM_VAL(SKINNY);
-CH_ENUM_VAL(FAT, "fatty");  // overrides the "FAT" mapped string with "fatty"
-CH_ENUM_MAPPER_END(myEnum);
+CH_ENUM_MAPPER_BEGIN(MyEnum_mapper, myEnum)
+CH_ENUM_VAL(ATHLETIC)
+CH_ENUM_VAL(SKINNY)
+CH_ENUM_VAL(FAT, "fatty")  // overrides the "FAT" mapped string with "fatty"
+CH_ENUM_MAPPER_END(MyEnum_mapper)
 
 // Define some example classes just for showing how CHRONO serialization
 // system works, even with inheritance and versioning...
@@ -90,9 +90,7 @@ class myEmployee {
         // stream out all member data
         archive_out << CHNVP(age);
         archive_out << CHNVP(wages);
-        myEnum_mapper enum_map;
-        archive_out << CHNVP(enum_map(body),
-                             "body");  // note: CHNVP macro can override names used when streaming to ascii..
+        archive_out << CHNVP(MyEnum_mapper(body), "body");  // note: CHNVP macro can override names..
     }
     virtual void ArchiveIn(ChArchiveIn& archive_in)  // NEEDED for Chrono serialization
     {
@@ -101,8 +99,7 @@ class myEmployee {
         // stream in all member data
         archive_in >> CHNVP(age);
         archive_in >> CHNVP(wages);
-        myEnum_mapper enum_map;
-        archive_in >> CHNVP(enum_map(body), "body");
+        archive_in >> CHNVP(MyEnum_mapper(body), "body");
     }
 
     // Optional: implement ArchiveContainerName()  so that, when supported as in JSON,
@@ -154,6 +151,10 @@ class myEmployeeBoss : public myEmployee {
             archive_in >> CHNVP(slave);  // this added only from version >1
         }
     }
+    
+    // optional: implement GetTag() to override automatic generation of the object ID
+    int mtag=20;
+    int GetTag() const { return mtag; }
 };
 
 CH_FACTORY_REGISTER(myEmployeeBoss)  // optional CLASS FACTORY
@@ -255,6 +256,9 @@ void my_serialization_example(ChArchiveOut& archive_out) {
     m_stlunorderedmap[12] = 11.2;
     m_stlunorderedmap[41] = 44.8;
     m_stlunorderedmap[34] = 33.6;
+    std::unordered_set<int> m_stlunorderedset;
+    m_stlunorderedset.insert(8);
+    m_stlunorderedset.insert(32);
     ChMatrixDynamic<double> m_matr_dyn(3, 5);
     m_matr_dyn.fillRandom(0, 10);
     ChMatrixNM<double, 2, 3> m_matr_NM;
@@ -271,6 +275,7 @@ void my_serialization_example(ChArchiveOut& archive_out) {
     archive_out << CHNVP(m_stllist);
     archive_out << CHNVP(m_stlpair);
     archive_out << CHNVP(m_stlunorderedmap);
+    archive_out << CHNVP(m_stlunorderedset);
     archive_out << CHNVP(m_matr_dyn);
     archive_out << CHNVP(m_matr_NM);
     archive_out << CHNVP(m_vect);
@@ -303,6 +308,7 @@ void my_serialization_example(ChArchiveOut& archive_out) {
     // In order to use this feature, classes must use the CH_FACTORY_REGISTER macros,
     // and must implement ArchiveIn() and ArchiveOut().
     myEmployeeBoss* a_boss = new myEmployeeBoss(64, 22356, false);
+    a_boss->mtag = 12;
     a_boss->slave.age = 24;
     archive_out << CHNVP(a_boss);  //  object was referenced by pointer.
 
@@ -357,6 +363,7 @@ void my_deserialization_example(ChArchiveIn& archive_in) {
     std::list<ChVector3d> m_stllist;
     std::pair<int, double> m_stlpair;
     std::unordered_map<int, double> m_stlunorderedmap;
+    std::unordered_set<int> m_stlunorderedset;
     ChMatrixDynamic<> m_matr_dyn;
     ChMatrixNM<double, 2, 3> m_matr_NM;
     ChVector3d m_vect;
@@ -374,6 +381,7 @@ void my_deserialization_example(ChArchiveIn& archive_in) {
     archive_in >> CHNVP(m_stllist);
     archive_in >> CHNVP(m_stlpair);
     archive_in >> CHNVP(m_stlunorderedmap);
+    archive_in >> CHNVP(m_stlunorderedset);
     archive_in >> CHNVP(m_matr_dyn);
     archive_in >> CHNVP(m_matr_NM);
     archive_in >> CHNVP(m_vect);
@@ -451,6 +459,7 @@ void my_deserialization_example(ChArchiveIn& archive_in) {
     archiveConsole << CHNVP(m_stlvector);
     archiveConsole << CHNVP(m_stlpair);
     archiveConsole << CHNVP(m_stlunorderedmap);
+    archiveConsole << CHNVP(m_stlunorderedset);
     archiveConsole << CHNVP(m_boss);
     archiveConsole << CHNVP(a_vect);
 
@@ -671,6 +680,9 @@ int main(int argc, char* argv[]) {
 
         // Use a JSON archive object to serialize C++ objects into the file
         ChArchiveOutJSON archive_out(mfileo);
+
+        // test: if a class implements GetTag(), use it to generate _object_ID
+        archive_out.SetUseGetTagAsID(true); 
 
         my_serialization_example(archive_out);
     }

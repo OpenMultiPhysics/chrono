@@ -12,6 +12,7 @@
 // Authors: Alessandro Tasora, Radu Serban
 // =============================================================================
 
+#include <algorithm>
 #include <memory>
 #include <cfloat>
 #include <cmath>
@@ -25,48 +26,57 @@
 
 namespace chrono {
 
-static const double FD_STEP = 1e-7;  // forward differentiation stepsize
+// Derivative at x of a function f, by a second-order finite difference of its values at x, x + h, and x + 2h.
+// It uses no value before x, so it is the slope with which f continues where its slope jumps, and f need not be defined
+// before x.
+template <typename Function>
+static double ForwardDerivative(const Function& f, double x) {
+    // The interval h balances the truncation error and the roundoff error. For a function that oscillates with w rad per
+    // unit of x, they are about (h w)^2 / 3 and 1e-16 / (h w), relative to its slope. Far from the origin, h grows to
+    // remain well above the spacing of the representable numbers.
+    double h = std::max(4e-6, 1e-12 * std::abs(x));
+    h = (x + h) - x;  // the interval that is actually represented
+    const double f0 = f(x);
+    return (4 * (f(x + h) - f0) - (f(x + 2 * h) - f0)) / (2 * h);
+}
 
 // Register into the object factory, to enable run-time dynamic creation and persistence
 // CH_FACTORY_REGISTER(ChFunction) // NO! this is an abstract class, rather use for children concrete classes.
 
-class ChFunction_Type_enum_mapper : public ChFunction {
-  public:
-    CH_ENUM_MAPPER_BEGIN(Type);
-    CH_ENUM_VAL(Type::BSPLINE);
-    CH_ENUM_VAL(Type::CONSTANT);
-    CH_ENUM_VAL(Type::CONSTACC);
-    CH_ENUM_VAL(Type::CONSTJERK);
-    CH_ENUM_VAL(Type::CUSTOM);
-    CH_ENUM_VAL(Type::CYCLOIDAL);
-    CH_ENUM_VAL(Type::DERIVATIVE);
-    CH_ENUM_VAL(Type::FILLET3);
-    CH_ENUM_VAL(Type::INTEGRAL);
-    CH_ENUM_VAL(Type::INTERP);
-    CH_ENUM_VAL(Type::LAMBDA);
-    CH_ENUM_VAL(Type::MIRROR);
-    CH_ENUM_VAL(Type::OPERATOR);
-    CH_ENUM_VAL(Type::POLY);
-    CH_ENUM_VAL(Type::POLY23);
-    CH_ENUM_VAL(Type::POLY345);
-    CH_ENUM_VAL(Type::RAMP);
-    CH_ENUM_VAL(Type::REPEAT);
-    CH_ENUM_VAL(Type::SEQUENCE);
-    CH_ENUM_VAL(Type::SINE);
-    CH_ENUM_VAL(Type::SINE_STEP);
-    CH_ENUM_MAPPER_END(Type);
-};
+CH_ENUM_MAPPER_BEGIN(ChFunction_Type_enum_mapper, ChFunction::Type)
+CH_ENUM_VAL(BSPLINE)
+CH_ENUM_VAL(CONSTANT)
+CH_ENUM_VAL(CONSTACC)
+CH_ENUM_VAL(CONSTJERK)
+CH_ENUM_VAL(CUSTOM)
+CH_ENUM_VAL(CYCLOIDAL)
+CH_ENUM_VAL(DERIVATIVE)
+CH_ENUM_VAL(FILLET3)
+CH_ENUM_VAL(INTEGRAL)
+CH_ENUM_VAL(INTERP)
+CH_ENUM_VAL(LAMBDA)
+CH_ENUM_VAL(MIRROR)
+CH_ENUM_VAL(OPERATOR)
+CH_ENUM_VAL(POLY)
+CH_ENUM_VAL(POLY23)
+CH_ENUM_VAL(POLY345)
+CH_ENUM_VAL(RAMP)
+CH_ENUM_VAL(REPEAT)
+CH_ENUM_VAL(SEQUENCE)
+CH_ENUM_VAL(SINE)
+CH_ENUM_VAL(SINE_STEP)
+CH_ENUM_MAPPER_END(ChFunction_Type_enum_mapper)
 
 double ChFunction::GetDer(double x) const {
-    return (GetVal(x + FD_STEP) - GetVal(x)) / FD_STEP;
+    return ForwardDerivative([this](double s) { return GetVal(s); }, x);
 }
 
 double ChFunction::GetDer2(double x) const {
-    return (GetDer(x + FD_STEP) - GetDer(x)) / FD_STEP;
+    return ForwardDerivative([this](double s) { return GetDer(s); }, x);
 }
 
 double ChFunction::GetDer3(double x) const {
-    return ((GetDer2(x + FD_STEP) - GetDer2(x)) / FD_STEP);
+    return ForwardDerivative([this](double s) { return GetDer2(s); }, x);
 }
 
 double ChFunction::GetDerN(double x, int der_order) const {

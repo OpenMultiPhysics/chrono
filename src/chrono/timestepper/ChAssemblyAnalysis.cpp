@@ -22,11 +22,11 @@ namespace chrono {
 // size dt with the recovery speed of position-level violations clamped to zero. Bilateral constraints clamp a violation
 // on both sides, so it does not enter b; unilateral constraints clamp it on one side only, so an open gap g enters as
 // g/dt (the constraint stays inactive unless it would close within dt), while a closed or violated one enters as zero.
-// The residuals of constraints imposed at velocity level and the terms Ct enter as in a dynamics step.
+// The terms Ct enter as in a dynamics step; for the constraints imposed at velocity level only, they are the terms b of
+// their speed relations.
 static void LoadVelocityLevelConstraintTerms(ChIntegrableIIorder* integrable, ChVectorDynamic<>& Qc, double dt) {
     integrable->LoadConstraint_C(Qc, 1.0 / dt, 0.0, true, 0.0);  // position-level violations, recovery speed 0
-    integrable->LoadConstraint_C(Qc, 0.0, 1.0, false);           // constraints imposed at velocity level
-    integrable->LoadConstraint_Ct(Qc, 1.0, dt);
+    integrable->LoadConstraint_Ct(Qc, 1.0, 1.0);
 }
 
 ChAssemblyAnalysis::ChAssemblyAnalysis(ChIntegrableIIorder& mintegrable) {
@@ -168,15 +168,15 @@ AssemblyAnalysis::ExitFlag ChAssemblyAnalysis::AssemblyAnalysis(int action, doub
             // their active set and friction direction are decided from the velocity v2 (a separating contact
             // stays inactive, sliding friction opposes the sliding velocity), as in a dynamics step, which a
             // smooth acceleration-level complementarity cannot do. The quadratic-velocity term Qc, the bias of
-            // the acceleration-level constraint equations Cq a + Qc = 0, comes from central differences
-            // of the velocity residual Cq v + Ct along V (see ChIntegrableIIorder::LoadConstraint_Bias);
-            // this costs three additional full (non-visual) state updates, with a roundoff error of about
-            // eps*|Cq v|/Delta (Delta = 1e-6). The acceleration a = (v2 - V)/dt amplifies the solver's residual
+            // the acceleration-level constraint equations Cq a + Qc = 0, comes from finite differences of the
+            // velocity residual Cq v + Ct ahead of the current state along V (see
+            // ChIntegrableIIorder::LoadConstraint_Bias); this costs three additional full (non-visual) state
+            // updates. The acceleration a = (v2 - V)/dt amplifies the solver's residual
             // in v2 by 1/dt; an iterative solver that is not converged tightly gives poor accelerations here
             // (a direct solver does not).
             ChVectorDynamic<> Qcq;
             Qcq.setZero(integrable->GetNumConstraints());
-            integrable->LoadConstraint_Bias(Qcq, X, V, T, 1.0, UpdateFlags::UPDATE_ALL_NO_VISUAL);  // ends at (X, V, T)
+            integrable->LoadConstraint_Bias(Qcq, X, V, T, 1.0, m_bias_interval, true, UpdateFlags::UPDATE_ALL_NO_VISUAL);  // ends at (X, V, T)
 
             R.setZero(integrable->GetNumCoordsVelLevel());
             Qc.setZero(integrable->GetNumConstraints());
@@ -224,7 +224,8 @@ AssemblyAnalysis::ExitFlag ChAssemblyAnalysis::AssemblyAnalysis(int action, doub
         // [ M    Cq' ] [ a  ] = [ f  ]
         // [ Cq   0   ] [ -l ] = [ -b ]
         //
-        // with the bias b from central differences of the velocity residual Cq v + Ct (see LoadConstraint_Bias).
+        // with the bias b from finite differences of the velocity residual Cq v + Ct ahead of the current state (see
+        // LoadConstraint_Bias).
         // StateSolveCorrection returns l (it flips the sign of the unknown -l), so that M a = f + Cq' l.
         R.setZero(integrable->GetNumCoordsVelLevel());
         Qc.setZero(integrable->GetNumConstraints());
@@ -234,7 +235,7 @@ AssemblyAnalysis::ExitFlag ChAssemblyAnalysis::AssemblyAnalysis(int action, doub
         integrable->StateGather(X, V, T);  // state <- system
 
         integrable->LoadResidual_F(R, 1.0);
-        integrable->LoadConstraint_Bias(Qc, X, V, T, 1.0, UpdateFlags::UPDATE_ALL_NO_VISUAL);  // ends at (X, V, T)
+        integrable->LoadConstraint_Bias(Qc, X, V, T, 1.0, m_bias_interval, true, UpdateFlags::UPDATE_ALL_NO_VISUAL);  // ends at (X, V, T)
 
         bool success = integrable->StateSolveCorrection(A, L, R, Qc,
                                                         1.0,                                // factor for  M

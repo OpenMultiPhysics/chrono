@@ -569,6 +569,7 @@ void ChMesh::IntLoadResidual_F(const unsigned int off, ChVectorDynamic<>& R, con
                     const unsigned int ncoords = elem->GetNumCoordsPosLevel();
                     Fi_local.resize(ncoords);
                     elem->ComputeInternalForces(Fi_local);
+                    elem->MarkForcesUpToDate();
                     Fi_local *= c;
                     std::copy_n(Fi_local.data(), ncoords, buf_ptr + offsets_ptr[ie]);
                     if (do_gravity) {

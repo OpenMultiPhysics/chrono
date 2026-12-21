@@ -85,31 +85,40 @@ void CheckRayleighDamping(const std::vector<ChVector3d>& positions, std::functio
     element->ComputeKRMmatricesGlobal(M, 0, 0, 1);
     element->ComputeKRMmatricesGlobal(R, 0, 1, 0);
 
-    // Lumped mass matrix
+    // Lumped mass matrix (positive isotropic nodal masses summing to rho * V)
     double V = element->GetVolume();
     ASSERT_GT(V, 0);
-    double m_node = rho * V / n;
-    for (int i = 0; i < ndof; i++)
-        ASSERT_NEAR(M(i, i), m_node, 1e-12 * m_node);
+    const double total_mass = rho * V;
+    double mass_sum = 0;
+    std::vector<double> nodal_mass(n);
+    for (int i = 0; i < n; i++) {
+        nodal_mass[i] = M(3 * i, 3 * i);
+        ASSERT_GT(nodal_mass[i], 0);
+        for (int k = 0; k < 3; k++)
+            ASSERT_NEAR(M(3 * i + k, 3 * i + k), nodal_mass[i], 1e-12 * nodal_mass[i]);
+        mass_sum += nodal_mass[i];
+    }
+    ASSERT_NEAR(mass_sum, total_mass, 1e-12 * total_mass);
 
     // Damping matrix R = alpha*M + beta*K, also when the mass factor is zero
     ChMatrixDynamic<> R_exact = alpha * M + beta * K;
     double scale = R_exact.cwiseAbs().maxCoeff();
     EXPECT_NEAR((R - R_exact).cwiseAbs().maxCoeff(), 0.0, 1e-12 * scale);
     for (int i = 0; i < ndof; i++)
-        EXPECT_NEAR(R(i, i) - beta * K(i, i), alpha * m_node, 1e-9 * alpha * m_node) << "dof " << i;
+        EXPECT_NEAR(R(i, i) - beta * K(i, i), alpha * M(i, i), 1e-9 * alpha * M(i, i)) << "dof " << i;
 
-    // Damping forces of a rigid translation with velocity v: Fi = -alpha*m_node*v at each node
+    // Damping forces of a rigid translation with velocity v: Fi = -alpha*m_i*v at each node
     ChVector3d v(0.4, -1.2, 0.7);
     for (auto& node : nodes)
         node->SetPosDt(v);
     ChVectorDynamic<> Fi(ndof);
     Fi.setZero();
     element->ComputeInternalForces(Fi);
-    double f_ref = alpha * m_node * v.Length();
-    for (int i = 0; i < n; i++)
+    for (int i = 0; i < n; i++) {
+        double f_ref = alpha * nodal_mass[i] * v.Length();
         for (int k = 0; k < 3; k++)
-            EXPECT_NEAR(Fi(3 * i + k), -alpha * m_node * v[k], 1e-8 * f_ref) << "node " << i << " component " << k;
+            EXPECT_NEAR(Fi(3 * i + k), -alpha * nodal_mass[i] * v[k], 1e-8 * f_ref) << "node " << i << " component " << k;
+    }
 }
 
 TEST(CorotationalSolidRayleigh, tetra4) {

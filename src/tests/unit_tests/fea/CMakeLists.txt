@@ -53,6 +53,8 @@ set(TESTS
     utest_FEA_quad_lumped_inertia
     utest_FEA_ANCFhexa_3813_9_plastic_step
     utest_FEA_krm_assembly_and_mass_cache
+    utest_FEA_stiffness_matrix
+    utest_FEA_ffrf
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
