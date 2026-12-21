@@ -23,6 +23,7 @@ set(TESTS
     utest_FEA_node_accumulators
     utest_FEA_stiffness_matrix
     utest_FEA_ffrf
+    utest_FEA_beam_consistent_mass
 )
 
 if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
