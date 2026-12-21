@@ -130,7 +130,7 @@ void ChDeDionAxle::Construct(std::shared_ptr<ChChassis> chassis,
     chassis->GetSystem()->AddLink(m_axleTubeGuideLong);
 
     // Watt lateral guiding mechanism
-    ChVector3d cntrPos = suspension_to_abs.TransformPointLocalToParent((getLocation(WATT_CNT_LE) + getLocation(WATT_CNT_RI) / 2.0));
+    ChVector3d cntrPos = suspension_to_abs.TransformPointLocalToParent((getLocation(WATT_CNT_LE) + getLocation(WATT_CNT_RI)) / 2.0);
     m_wattCenterLinkBody = chrono_types::make_shared<ChBody>();
     m_wattCenterLinkBody->SetName(m_name + "_wattCenterBody");
     m_wattCenterLinkBody->SetTag(m_obj_tag);
@@ -285,7 +285,7 @@ const ChVector3d ChDeDionAxle::GetConnectorLocation(VehicleSide side) {
 }
 
 void ChDeDionAxle::InitializeInertiaProperties() {
-    m_mass = getAxleTubeMass() + 2 * (getSpindleMass() + getWattCenterMass() + 2 * getWattSideMass());
+    m_mass = getAxleTubeMass() + getWattCenterMass() + 2 * (getSpindleMass() + getWattSideMass());
 }
 
 void ChDeDionAxle::UpdateInertiaProperties() {
@@ -299,7 +299,7 @@ void ChDeDionAxle::UpdateInertiaProperties() {
     CompositeInertia composite;
     composite.AddComponent(m_spindle[LEFT]->GetFrameCOMToAbs(), getSpindleMass(), inertiaSpindle);
     composite.AddComponent(m_spindle[RIGHT]->GetFrameCOMToAbs(), getSpindleMass(), inertiaSpindle);
-    composite.AddComponent(m_axleTube->GetFrameCOMToAbs(), getAxleTubeMass(), ChMatrix33<>(getAxleInertia()));
+    composite.AddComponent(m_axleTube->GetFrameCOMToAbs(), getAxleTubeMass(), ChMatrix33<>(getAxleTubeInertia()));
     composite.AddComponent(m_wattCenterLinkBody->GetFrameCOMToAbs(), getWattCenterMass(), ChMatrix33<>(inertiaWattCenter));
     composite.AddComponent(m_wattLeftLinkBody->GetFrameCOMToAbs(), getWattSideMass(), ChMatrix33<>(inertiaWattSide));
     composite.AddComponent(m_wattRightLinkBody->GetFrameCOMToAbs(), getWattSideMass(), ChMatrix33<>(inertiaWattSide));
