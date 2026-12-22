@@ -41,6 +41,10 @@ class TestDeDionAxle : public ChDeDionAxle {
           m_watt_side_inertia(0.02, 0.03, 0.04) {}
 
     std::shared_ptr<ChBody> GetWattCenterBody() const { return m_wattCenterLinkBody; }
+    void InitInertia() {
+        InitializeInertiaProperties();
+        UpdateInertiaProperties();
+    }
 
     static constexpr double kTubeMass = 80.0;
     static constexpr double kSpindleMass = 12.0;
@@ -128,6 +132,7 @@ TEST(DuroVehicleAndDeDionAxle, WattPivotMassInertiaAndFourWheelDrive) {
     // Construct a ChDeDionAxle with asymmetric Watt hardpoints and distinct tube/shaft inertias.
     auto susp = chrono_types::make_shared<TestDeDionAxle>();
     susp->Initialize(duro.GetVehicle().GetChassis(), nullptr, nullptr, ChVector3d(0, 0, 0), 0.0, 0.0);
+    susp->InitInertia();
 
     // Watt center link must sit at the midpoint (WATT_CNT_LE + WATT_CNT_RI) / 2 in chassis frame.
     const ChVector3d expected_local = (TestDeDionAxle::WattCntLeft() + TestDeDionAxle::WattCntRight()) / 2.0;
@@ -143,6 +148,9 @@ TEST(DuroVehicleAndDeDionAxle, WattPivotMassInertiaAndFourWheelDrive) {
 
     // Composite inertia must use getAxleTubeInertia() vector rather than scalar getAxleInertia().
     const ChMatrix33<> inertia = susp->GetInertia();
+    EXPECT_GT(inertia(0, 0), 0.0);
+    EXPECT_GT(inertia(1, 1), 0.0);
+    EXPECT_GT(inertia(2, 2), 0.0);
     EXPECT_LT(inertia(0, 0), TestDeDionAxle::kShaftInertiaScalar * 0.5);
     EXPECT_LT(inertia(1, 1), TestDeDionAxle::kShaftInertiaScalar * 0.5);
     EXPECT_LT(inertia(2, 2), TestDeDionAxle::kShaftInertiaScalar * 0.5);
