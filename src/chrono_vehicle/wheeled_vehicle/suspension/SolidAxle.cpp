@@ -17,6 +17,7 @@
 // =============================================================================
 
 #include <cstdio>
+#include <stdexcept>
 
 #include "chrono_vehicle/wheeled_vehicle/suspension/SolidAxle.h"
 #include "chrono_vehicle/utils/ChVehicleUtilsJSON.h"
@@ -117,9 +118,10 @@ void SolidAxle::Create(const rapidjson::Document& d) {
     m_axleTubeInertia = ReadVectorJSON(d["Axle Tube"]["Inertia"]);
     m_axleTubeRadius = d["Axle Tube"]["Radius"].GetDouble();
 
-    // Read trackbar (aka Panhard Rod) data
-    assert(d.HasMember("Trackbar"));
-    assert(d["Trackbar"].IsObject());
+    // Read trackbar (aka Panhard Rod) data.
+    // The trackbar is required; check for it also in release builds, since reading a missing member is undefined.
+    if (!d.HasMember("Trackbar") || !d["Trackbar"].IsObject())
+        throw std::runtime_error("SolidAxle: the JSON specification has no \"Trackbar\" object.");
 
     m_trackbarMass = d["Trackbar"]["Mass"].GetDouble();
     m_trackbarInertia = ReadVectorJSON(d["Trackbar"]["Inertia"]);

@@ -8,6 +8,7 @@ set(TESTS
     utest_VEH_track_contact_hertz
     utest_VEH_transmission_shafts
     utest_VEH_steering
+    utest_VEH_solid_axle_json
 )
 
 set(UTILS
