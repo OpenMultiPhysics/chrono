@@ -193,7 +193,8 @@ void M113::Initialize() {
             break;
         case EngineModelType::SIMPLE:
             engine = chrono_types::make_shared<M113_EngineSimple>("Engine");
-            transmission = chrono_types::make_shared<M113_AutomaticTransmissionSimple>("Transmission");
+            if (m_transmissionType != TransmissionModelType::AUTOMATIC_SIMPLE_MAP)
+                transmission = chrono_types::make_shared<M113_AutomaticTransmissionSimple>("Transmission");
             break;
     }
 

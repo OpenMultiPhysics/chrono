@@ -34,6 +34,7 @@ if(CH_ENABLE_MODULE_VEHICLE_MODELS)
       utest_VEH_mrole_wheel_spin
       utest_VEH_simple_driveline
       utest_VEH_differential_lock
+      utest_VEH_m113_powertrain
       utest_VEH_track_brake_shafts
       utest_VEH_8wd_spindle_torque
       utest_VEH_xwd_spindle_torque
