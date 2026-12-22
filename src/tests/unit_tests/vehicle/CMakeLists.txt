@@ -35,6 +35,7 @@ if(CH_ENABLE_MODULE_VEHICLE_MODELS)
       utest_VEH_differential_lock
       utest_VEH_track_brake_shafts
       utest_VEH_8wd_spindle_torque
+      utest_VEH_xwd_spindle_torque
   )
   build_utests(YES "${MODEL_TESTS}" "vehicle" "${LIBS};ChronoModels_vehicle" "${UTILS}")
 endif()

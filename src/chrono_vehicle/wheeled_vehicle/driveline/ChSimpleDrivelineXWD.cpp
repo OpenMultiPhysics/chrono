@@ -183,11 +183,16 @@ double ChSimpleDrivelineXWD::GetSpindleTorque(int axle, VehicleSide side) const 
     if (!m_connected)
         return 0;
 
-    switch (side) {
-        case LEFT:
-            return -m_shaft_left[axle]->GetAppliedLoad();
-        case RIGHT:
-            return -m_shaft_right[axle]->GetAppliedLoad();
+    // The axle shafts are stored in the order of the driven axles, not by vehicle axle index
+    for (size_t i = 0; i < m_driven_axles.size(); i++) {
+        if (m_driven_axles[i] == axle) {
+            switch (side) {
+                case LEFT:
+                    return -m_shaft_left[i]->GetAppliedLoad();
+                case RIGHT:
+                    return -m_shaft_right[i]->GetAppliedLoad();
+            }
+        }
     }
 
     return 0;
