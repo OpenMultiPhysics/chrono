@@ -31,8 +31,13 @@ class ChApi ChFieldDataPlasticJ2 : public ChFieldDataStateless {
   public:
     ChFieldDataPlasticJ2();
 
-    /// Plastic part of the Green-Lagrange strain, committed at the end of the last step.
+    /// Plastic strain: the plastic part of the Green-Lagrange strain, or the
+    /// logarithmic plastic strain ln(C_p) / 2 with the Hencky strain formulation.
     const ChMatrix33d& GetPlasticStrain() const { return E_p; }
+
+    /// Inverse C_p^-1 of the plastic right Cauchy-Green tensor C_p = F_p^T * F_p, committed at the end of the last step.
+    /// Used by the Hencky strain formulation only (identity otherwise).
+    const ChMatrix33d& GetInversePlasticRightCauchyGreen() const { return C_p_inv; }
 
     /// Equivalent (accumulated) plastic strain, committed at the end of the last step.
     double GetAccumulatedPlasticStrain() const { return alpha; }
@@ -46,12 +51,15 @@ class ChApi ChFieldDataPlasticJ2 : public ChFieldDataStateless {
     /// Incremental plastic work per unit volume from the last stress evaluation.
     double GetIncrementalPlasticWork() const { return dw_p_trial; }
 
-    ChMatrix33d E_p;   ///< plastic Green-Lagrange strain (committed)
+    ChMatrix33d E_p;   ///< plastic strain (committed)
     double alpha;      ///< equivalent plastic strain (committed)
     ChMatrix33d beta;  ///< back stress (committed)
     double w_p;        ///< accumulated plastic work per unit volume (committed)
 
-    ChMatrix33d E_p_trial;   ///< plastic Green-Lagrange strain at the last stress evaluation
+    ChMatrix33d C_p_inv;        ///< inverse plastic right Cauchy-Green tensor, Hencky strain formulation (committed)
+    ChMatrix33d C_p_inv_trial;  ///< inverse plastic right Cauchy-Green tensor at the last stress evaluation
+
+    ChMatrix33d E_p_trial;   ///< plastic strain at the last stress evaluation
     double alpha_trial;      ///< equivalent plastic strain at the last stress evaluation
     ChMatrix33d beta_trial;  ///< back stress at the last stress evaluation
     double dw_p_trial;       ///< incremental plastic work per unit volume at the last stress evaluation
@@ -71,6 +79,16 @@ class ChApi ChFieldDataPlasticJ2 : public ChFieldDataStateless {
 /// The stress is computed by radial return (backward Euler from the state committed at the end of the last step) and
 /// the tangent modulus is the algorithmic (consistent) one, see J.C. Simo, T.J.R. Hughes, "Computational Inelasticity",
 /// Springer 1998, Box 3.2. The model suits large rotations with small strains (metals).
+/// Optionally (SetStrainFormulation), the Hencky strain formulation extends the model to finite strains: it uses the
+/// multiplicative split F = F_e * F_p, the logarithmic elastic strain eps_e = ln(b_e) / 2 of the elastic left
+/// Cauchy-Green tensor b_e = F * C_p^-1 * F^T, the Hencky elastic law tau = kappa * tr(eps_e) * I + 2 * mu * dev(eps_e)
+/// for the Kirchhoff stress tau, the yield function above with dev(tau) in place of dev(S), and the exponential return
+/// mapping in principal logarithmic strains of J.C. Simo, "Algorithms for static and dynamic multiplicative plasticity
+/// that preserve the classical return mapping schemes of the infinitesimal theory", Comput. Methods Appl. Mech. Engrg.
+/// 99 (1992) 61-112. It preserves the plastic volume (det(C_p) = 1) and gives the true (Kirchhoff) flow stress K(alpha)
+/// in uniaxial tension, hence the load maximum (Considere point) of a tension bar. The returned stress is
+/// S = F^-1 * tau * F^-T, with the consistent tangent dS/dE. Kinematic hardening is not available with this formulation.
+/// The default Green-Lagrange formulation keeps the results of existing models.
 /// The plastic state is stored per material point (ChFieldDataPlasticJ2). It is updated only in ComputeUpdateEndStep(),
 /// which ChFEModel calls at the end of each time step or nonlinear static step, so ComputeStress() and
 /// ComputeTangentModulus() can be called any number of times within a step.
@@ -79,6 +97,20 @@ class ChApi ChMaterial3DStressPlasticJ2 : public ChMaterial3DStress {
     ChMaterial3DStressPlasticJ2(double young = 2e11, double poisson = 0.3, double yield_stress = 2.5e8);
 
     virtual ~ChMaterial3DStressPlasticJ2();
+
+    /// Strain measure and kinematics of the elastoplastic split.
+    enum class StrainFormulation {
+        GreenLagrange,  ///< Green-Lagrange strain, additive split E = E_e + E_p (small strains, large rotations)
+        Hencky          ///< logarithmic strain, multiplicative split F = F_e * F_p (finite strains)
+    };
+
+    /// Set the strain formulation. The default is StrainFormulation::GreenLagrange.
+    /// With StrainFormulation::Hencky, the stress evaluation throws std::invalid_argument if the kinematic hardening
+    /// modulus is not zero. Set the formulation before the first stress evaluation.
+    void SetStrainFormulation(StrainFormulation formulation) { m_strain_form = formulation; }
+
+    /// Get the strain formulation.
+    StrainFormulation GetStrainFormulation() const { return m_strain_form; }
 
     /// Set the Young elastic modulus, in Pa (N/m^2). Clears any temperature-dependent Young modulus function.
     void SetYoungModulus(double E) {
@@ -307,6 +339,8 @@ class ChApi ChMaterial3DStressPlasticJ2 : public ChMaterial3DStress {
     double m_delta;      ///< saturation rate of the Voce term
     double m_H_kin;      ///< linear kinematic hardening modulus
     double m_ref_temp;   ///< reference temperature for temperature-independent calls
+
+    StrainFormulation m_strain_form;  ///< strain formulation
 
     std::shared_ptr<ChFunction> m_E_func;
     std::shared_ptr<ChFunction> m_yield_func;
