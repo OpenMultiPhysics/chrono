@@ -199,6 +199,7 @@ TEST(ChTimestepperImplicitStepControl, clamps_to_tfinal_without_overshoot_or_sli
     auto sloads = chrono_types::make_shared<ChLoadContainer>();
     sliver_sys.Add(sloads);
     sloads->Add(chrono_types::make_shared<LinearSpringDamperLoad>(sb, 1e4, 10.0));
+    ASSERT_EQ(sliver_sys.DoAssembly(AssemblyAnalysis::Level::ACCELERATION), AssemblyAnalysis::ExitFlag::SUCCESS);
 
     sliver_sys.DoStepDynamics(0.009999);
     sliver_sys.DoStepDynamics(0.01);
@@ -242,6 +243,7 @@ TEST(ChTimestepperImplicitStepControl, refreshes_jacobian_when_step_size_changes
     auto loads = chrono_types::make_shared<ChLoadContainer>();
     sys.Add(loads);
     loads->Add(chrono_types::make_shared<LinearSpringDamperLoad>(body, k, c));
+    ASSERT_EQ(sys.DoAssembly(AssemblyAnalysis::Level::ACCELERATION), AssemblyAnalysis::ExitFlag::SUCCESS);
 
     // Step 1 (h = 1e-3): initial setup, 1 successful step (1 predict + 2 Newton iters because ChLoadCustom uses FD Jacobians).
     sys.DoStepDynamics(1e-3);
