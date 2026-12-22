@@ -233,6 +233,7 @@ std::vector<std::shared_ptr<fea::ChNodeFEAbase>> ChANCFTire::CreateMeshANCF8(con
     // Create the mesh nodes.
     // The nodes are first created in the wheel local frame, assuming Y as the tire axis,
     // and are then transformed to the global frame.
+    // Skip the interior center node of each 8-node serendipity element (odd i and odd j).
     double dphi = CH_2PI / (2 * div_circumference);
     double dt = 1.0 / (2 * div_width);
 
@@ -243,6 +244,9 @@ std::vector<std::shared_ptr<fea::ChNodeFEAbase>> ChANCFTire::CreateMeshANCF8(con
         ChVector3d nrm(-std::sin(phi), 0, std::cos(phi));
 
         for (int j = 0; j <= 2 * div_width; j++) {
+            if ((i % 2 == 1) && (j % 2 == 1))
+                continue;
+
             double t_prf = j * dt;
             double x_prf, xp_prf, xpp_prf;
             double y_prf, yp_prf, ypp_prf;
@@ -283,28 +287,28 @@ std::vector<std::shared_ptr<fea::ChNodeFEAbase>> ChANCFTire::CreateMeshANCF8(con
     //
     // Simultaneously collect nodes connected to the rim.
 
-    int NW = 2 * div_width + 1;
+    int NW_even = 2 * div_width + 1;
+    int NW_odd = div_width + 1;
+    int stride = NW_even + NW_odd;
     std::vector<std::shared_ptr<fea::ChNodeFEAbase>> nodes;
 
     for (int i = 0; i < div_circumference; i++) {
+        int row0 = i * stride;
+        int row1 = row0 + NW_even;
+        int row2 = (i == div_circumference - 1) ? 0 : (i + 1) * stride;
+
         for (int j = 0; j < div_width; j++) {
             // Indices of adjacent nodes
-            int iA = (2 * i + 0) * NW + 2 * j + 0;
-            int iE = (2 * i + 0) * NW + 2 * j + 1;
-            int iB = (2 * i + 0) * NW + 2 * j + 2;
+            int iA = row0 + 2 * j + 0;
+            int iE = row0 + 2 * j + 1;
+            int iB = row0 + 2 * j + 2;
 
-            int iH = (2 * i + 1) * NW + 2 * j + 0;
-            int iF = (2 * i + 1) * NW + 2 * j + 2;
+            int iH = row1 + j + 0;
+            int iF = row1 + j + 1;
 
-            int iD = (2 * i + 2) * NW + 2 * j + 0;
-            int iG = (2 * i + 2) * NW + 2 * j + 1;
-            int iC = (2 * i + 2) * NW + 2 * j + 2;
-
-            if (i == div_circumference - 1) {
-                iD = 2 * j + 0;
-                iG = 2 * j + 1;
-                iC = 2 * j + 2;
-            }
+            int iD = row2 + 2 * j + 0;
+            int iG = row2 + 2 * j + 1;
+            int iC = row2 + 2 * j + 2;
 
             auto nodeA = std::dynamic_pointer_cast<ChNodeFEAxyzDD>(mesh->GetNode(iA));
             auto nodeB = std::dynamic_pointer_cast<ChNodeFEAxyzDD>(mesh->GetNode(iB));
@@ -319,7 +323,8 @@ std::vector<std::shared_ptr<fea::ChNodeFEAbase>> ChANCFTire::CreateMeshANCF8(con
             if (j == 0) {
                 nodes.push_back(nodeA);
                 nodes.push_back(nodeH);
-            } else if (j == div_width - 1) {
+            }
+            if (j == div_width - 1) {
                 nodes.push_back(nodeB);
                 nodes.push_back(nodeF);
             }

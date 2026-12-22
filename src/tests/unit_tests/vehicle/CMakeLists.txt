@@ -19,6 +19,13 @@ list(APPEND LIBS Chrono_vehicle)
 message(STATUS "Add unit test programs for VEHICLE module")
 build_utests(YES "${TESTS}" "vehicle" "${LIBS}" "${UTILS}")
 
+if(CH_ENABLE_MODULE_FEA)
+  set(FEA_TESTS
+      utest_VEH_ancf8_tire
+  )
+  build_utests(YES "${FEA_TESTS}" "vehicle" "${LIBS}" "${UTILS}")
+endif()
+
 # Tests that use the vehicle models
 if(CH_ENABLE_MODULE_VEHICLE_MODELS)
   set(MODEL_TESTS
