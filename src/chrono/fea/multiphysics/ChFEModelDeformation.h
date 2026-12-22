@@ -325,9 +325,10 @@ public:
                 auto B_sub = B.leftCols(3 * num_nodes);
                 ComputeBImpl(B_sub, dNdX_sub, F);
 
-                if (Kpfactor) {
+                if (Kpfactor)
                     H.noalias() += Kpfactor * (B_sub.transpose() * C * B_sub);
 
+                if (Kpfactor && geometric_stiffness) {
                     ChStressTensor<> S_pk2;
                     if (aux.has_S && (aux.F.array() == F.array()).all() && (!need_vel_grad || (aux.l.array() == l.array()).all())) {
                         S_pk2 = aux.S_pk2;
@@ -421,7 +422,7 @@ public:
 
             H += Kpfactor * (B.transpose() * C * B);
 
-            if (Kpfactor) {
+            if (Kpfactor && geometric_stiffness) {
                 ChStressTensor<> S_pk2;
                 if (has_aux && data.matpoints_data_aux[i_point].has_S && (data.matpoints_data_aux[i_point].F.array() == F.array()).all() &&
                     (!need_vel_grad || (data.matpoints_data_aux[i_point].l.array() == l.array()).all())) {
@@ -573,6 +574,18 @@ public:
 
     /// Tell if this model uses mean-dilatation (F-bar) for ChFieldElementHexahedron8.
     bool UsingMeanDilatation() const { return mean_dilatation; }
+
+    /// Enable the geometric (initial stress) part of the tangent stiffness matrix (default: true).
+    /// The tangent stiffness K = -dFi/dx is the sum of the material part B' * C * B and of the geometric part
+    /// (dN_i/dX' * S * dN_j/dX) * I for the nodes i, j, which depends on the current stress S (with mean dilatation,
+    /// all the stress-dependent terms of the F-bar tangent). The complete tangent is needed for the convergence of
+    /// Newton iterations and for stress stiffening. Without the geometric part, a linear static analysis about a
+    /// prestressed state gives the small-displacement solution, and the material stiffness is available separately,
+    /// for example as the reference stiffness of a linearized buckling analysis. The internal forces do not change.
+    void SetGeometricStiffness(bool enable) { geometric_stiffness = enable; }
+
+    /// Tell if the tangent stiffness matrix includes the geometric (initial stress) part.
+    bool UsingGeometricStiffness() const { return geometric_stiffness; }
 
     //
     // EXTRACTORS for drawing stuff in postprocessors/visualization:
@@ -946,9 +959,11 @@ protected:
 
           this->material->ComputeTangentModulus(C_bar, a_D, pt.F_bar, a_l, mp_data, &data.element_data);
 
-          if (Kfactor) {
+          if (Kfactor)
               H_loc.noalias() += (Kfactor * pt.s) * (pt.B_bar.transpose() * C_bar * pt.B_bar);
 
+          // All the other terms of the F-bar tangent are proportional to the stress (geometric stiffness)
+          if (Kfactor && geometric_stiffness) {
               ChStressTensor<> S_bar;
               if (aux.has_S && (aux.F.array() == pt.F_bar.array()).all() && (!need_vel_grad || (aux.l.array() == pt.l_bar.array()).all())) {
                   S_bar = aux.S_pk2;
@@ -1031,7 +1046,7 @@ protected:
           }
       }
 
-      if (Kfactor && std::isfinite(J_bar) && J_bar > 1e-12 && std::isfinite(Lambda)) {
+      if (Kfactor && geometric_stiffness && std::isfinite(J_bar) && J_bar > 1e-12 && std::isfinite(Lambda)) {
           Mat3Nx3N H_bar;
           H_bar.setZero(numelcoords, numelcoords);
           const double inv_V0 = 1.0 / V0;
@@ -1123,6 +1138,7 @@ protected:
     ChVector3d gravity_G_acceleration;
     bool lumped_mass = false;
     bool mean_dilatation = true;
+    bool geometric_stiffness = true;
 };
 
 

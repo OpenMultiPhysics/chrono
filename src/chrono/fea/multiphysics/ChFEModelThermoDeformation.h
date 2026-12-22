@@ -383,16 +383,19 @@ public:
                 // Tangent of Fi = - sum (alpha_t^2 * B(F_m)' * S_m * w * |J|) (see PointComputeInternalLoads). With
                 // dE_m = (1/alpha_t) * B(F_m) * dx and dF_m = (1/alpha_t) * dF:
                 //   K_def-def = sum (alpha_t * (B(F_m)' * C * B(F_m) + K_geo) * w * |J|)
-                // with the geometric stiffness K_geo = (dN_i/dX' * S_m * dN_j/dX) * I for the nodes i, j.
+                // with the geometric stiffness K_geo = (dN_i/dX' * S_m * dN_j/dX) * I for the nodes i, j
+                // (omitted if disabled with SetGeometricStiffness(false)).
                 H.block(n_ele_coords_thermal, n_ele_coords_thermal, n_ele_coords_deform, n_ele_coords_deform) += (Kpfactor * alpha_t) * (B.transpose() * C * B);
 
-                ChMatrix33d S_m;
-                S_stress.ConvertToMatrix(S_m);
-                ChMatrixDynamic<> G = dNdX.transpose() * S_m * dNdX;
-                for (int i = 0; i < G.rows(); i++)
-                    for (int j = 0; j < G.cols(); j++)
-                        for (int k = 0; k < 3; k++)
-                            H(n_ele_coords_thermal + 3 * i + k, n_ele_coords_thermal + 3 * j + k) += Kpfactor * alpha_t * G(i, j);
+                if (geometric_stiffness) {
+                    ChMatrix33d S_m;
+                    S_stress.ConvertToMatrix(S_m);
+                    ChMatrixDynamic<> G = dNdX.transpose() * S_m * dNdX;
+                    for (int i = 0; i < G.rows(); i++)
+                        for (int j = 0; j < G.cols(); j++)
+                            for (int k = 0; k < 3; k++)
+                                H(n_ele_coords_thermal + 3 * i + k, n_ele_coords_thermal + 3 * j + k) += Kpfactor * alpha_t * G(i, j);
+                }
 
                 if (compute_tq) {
                     const double tq_x = -Kpfactor * (m_taylor_quinney * alpha_t * alpha_t / dt);
@@ -624,6 +627,18 @@ public:
     /// Tell if this model uses a lumped (diagonal) mass matrix for the displacement field.
     bool UsingLumpedMass() const { return lumped_mass; }
 
+    /// Enable the geometric (initial stress) part of the tangent stiffness matrix of the displacement field
+    /// (default: true). The stiffness block K_def-def = -dFi/dx is the sum of the material part
+    /// alpha_t * B(F_m)' * C * B(F_m) and of the geometric part alpha_t * (dN_i/dX' * S_m * dN_j/dX) * I for the nodes
+    /// i, j, which depends on the current stress S_m. The complete tangent is needed for the convergence of Newton
+    /// iterations and for thermal stress stiffening or buckling. Without the geometric part, a linear static analysis
+    /// from the reference configuration at a changed temperature, where S_m is the thermal stress of the constrained
+    /// expansion, gives the small-displacement thermo-elastic solution. The internal forces do not change.
+    void SetGeometricStiffness(bool enable) { geometric_stiffness = enable; }
+
+    /// Tell if the tangent stiffness matrix includes the geometric (initial stress) part.
+    bool UsingGeometricStiffness() const { return geometric_stiffness; }
+
     /// Set the Taylor-Quinney inelastic heat fraction beta in [0, 1] (default: 0.0, disabled).
     /// When nonzero with a J2 elastoplastic stress material, the volumetric heat source
     /// q_p = beta * J_t * dw_p / dt is added to the thermal balance.
@@ -744,6 +759,7 @@ private:
     int num_points_gravity;
     ChVector3d gravity_G_acceleration;
     bool lumped_mass = false;
+    bool geometric_stiffness = true;
     double m_taylor_quinney = 0.0;
     double m_last_committed_time = 0.0;
 };
