@@ -32,7 +32,7 @@
     {
       "Input File": "generic/steering/RackPinion.json",
       "Location": [ 1.1, 0, -0.4 ],
-      "Orientation": [ 1, 0, 0, 0 ]
+      "Orientation": [ 0.7071067811865476, 0, 0, -0.7071067811865476 ]
     }
   ],
 

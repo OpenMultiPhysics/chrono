@@ -31,14 +31,14 @@
     "Mass": 24.4,
     "Inertia": [ 0.05, 0.29, 0.30 ],
     "Location Axle": [ -0.023, 0.000, 0.250 ],
-    "Location Tierod": [ -0.273, 0.192, 0.153 ]
+    "Location Tierod": [ -0.273, 0.042, 0.153 ]
   },
 
   "Draglink": {
     "Mass": 10.3,
     "Inertia": [ 0.29, 0.67, 0.95 ],
-    "Location Steering": [ 0.741, -0.067, 0.089 ],
-    "Location Bellcrank": [ 0.045, 0.406, 0.153 ]
+    "Location Steering": [ 0.741, -0.217, 0.089 ],
+    "Location Bellcrank": [ 0.045, 0.256, 0.153 ]
   },
 
   "Triangular Link": {

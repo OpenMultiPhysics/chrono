@@ -9,6 +9,7 @@ set(TESTS
     utest_VEH_transmission_shafts
     utest_VEH_steering
     utest_VEH_solid_axle_json
+    utest_VEH_engine_map_json
 )
 
 set(UTILS

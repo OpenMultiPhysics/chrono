@@ -8,11 +8,11 @@
         0.679,
         0.156
     ],
-    "TIR Specification File" : "suv/json/suv_Pac02Tire.tir",
+    "TIR Specification File" : "Nissan_Patrol/json/suv_Pac02Tire.tir",
     "Coefficient of Friction": 0.8,
     "Visualization": {
-        "Mesh Filename Left":  "suv/suv_tire.obj",
-        "Mesh Filename Right": "suv/suv_tire.obj",
+        "Mesh Filename Left":  "Nissan_Patrol/suv_tire.obj",
+        "Mesh Filename Right": "Nissan_Patrol/suv_tire.obj",
         "Width": 0.265
     }
 }
