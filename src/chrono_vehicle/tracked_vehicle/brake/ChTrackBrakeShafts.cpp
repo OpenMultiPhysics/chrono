@@ -43,8 +43,9 @@ void ChTrackBrakeShafts::Construct(std::shared_ptr<ChChassis> chassis, std::shar
     chassis->GetSystem()->AddShaft(m_shaft);
 
     // Create and initialize the connection between the brake shaft and the chassis
+    // Use (0, -1, 0) to match ChSprocket's axle-to-gear ChShaftBodyRotation direction.
     auto connection = chrono_types::make_shared<ChShaftBodyRotation>();
-    connection->Initialize(m_shaft, chassis->GetBody(), ChVector3d(0, 1, 0));
+    connection->Initialize(m_shaft, chassis->GetBody(), ChVector3d(0, -1, 0));
     chassis->GetSystem()->Add(connection);
 
     // Create and initialize the brake clutch (set as unlocked)

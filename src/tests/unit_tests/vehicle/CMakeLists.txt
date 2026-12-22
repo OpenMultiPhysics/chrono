@@ -33,6 +33,7 @@ if(CH_ENABLE_MODULE_VEHICLE_MODELS)
       utest_VEH_mrole_wheel_spin
       utest_VEH_simple_driveline
       utest_VEH_differential_lock
+      utest_VEH_track_brake_shafts
   )
   build_utests(YES "${MODEL_TESTS}" "vehicle" "${LIBS};ChronoModels_vehicle" "${UTILS}")
 endif()
