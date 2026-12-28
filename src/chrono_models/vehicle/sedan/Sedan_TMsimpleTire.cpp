@@ -39,9 +39,6 @@ const ChVector3d Sedan_TMsimpleTire::m_inertia(0.156, 0.679, 0.156);
 // -----------------------------------------------------------------------------
 Sedan_TMsimpleTire::Sedan_TMsimpleTire(const std::string& name) : ChTMsimpleTire(name) {
     SetTMsimpleParams();
-    if (GetName().compare("FL") == 0) {
-        WritePlots("sedan.plt", "sedan");
-    }
 }
 
 // -----------------------------------------------------------------------------
