@@ -579,6 +579,8 @@ set(Chrono_fea_multiphysics_SOURCES
     fea/multiphysics/ChMaterial3DThermalStress.cpp
     fea/multiphysics/ChMaterial3DStressParallel.cpp
     fea/multiphysics/ChMaterial3DStressPlasticJ2.cpp
+    fea/multiphysics/ChMaterial3DStressCreep.cpp
+    fea/multiphysics/ChMaterial3DStressSignorini.cpp
     fea/multiphysics/ChFEModel.cpp
     fea/multiphysics/ChFEModelThermal.cpp
     fea/multiphysics/ChFEModelDeformation.cpp
@@ -621,6 +623,8 @@ set(Chrono_fea_multiphysics_HEADERS
     fea/multiphysics/ChMaterial3DThermalStress.h
     fea/multiphysics/ChMaterial3DStressParallel.h
     fea/multiphysics/ChMaterial3DStressPlasticJ2.h
+    fea/multiphysics/ChMaterial3DStressCreep.h
+    fea/multiphysics/ChMaterial3DStressSignorini.h
     fea/multiphysics/ChFEModel.h
     fea/multiphysics/ChFEModelThermal.h
     fea/multiphysics/ChFEModelDeformation.h

@@ -77,6 +77,7 @@ if(CH_ENABLE_MODULE_FEA_MULTIPHYSICS)
     utest_FEA_moving_heat_source
     utest_FEA_parallel_reproducible
     utest_FEA_thermo_plastic_j2
+    utest_FEA_creep_signorini
   )
 endif()
 
