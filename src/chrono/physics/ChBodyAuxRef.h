@@ -102,6 +102,12 @@ class ChApi ChBodyAuxRef : public ChBody {
     virtual void SetAngVelParent(const ChVector3<>& w) override;
     virtual void SetCoordsysDt(const ChCoordsysd& csys_dt) override;
 
+    virtual void SetPosDt2(const ChVector3<>& p_dtdt) override;
+    virtual void SetRotDt2(const ChQuaternion<>& q_dtdt) override;
+    virtual void SetAngAccLocal(const ChVector3<>& a) override;
+    virtual void SetAngAccParent(const ChVector3<>& a) override;
+    virtual void SetCoordsysDt2(const ChCoordsysd& csys_dtdt) override;
+
   private:
     ChFrameMoving<> ref_to_com;  ///< auxiliary REF location, relative to COM
     ChFrameMoving<> ref_to_abs;  ///< auxiliary REF location, relative to abs coordinates

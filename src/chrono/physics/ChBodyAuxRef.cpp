@@ -118,6 +118,31 @@ void ChBodyAuxRef::SetCoordsysDt(const ChCoordsysd& csys_dt) {
     ref_to_abs = TransformLocalToParent(ref_to_com);
 }
 
+void ChBodyAuxRef::SetPosDt2(const ChVector3<>& p_dtdt) {
+    ChBody::SetPosDt2(p_dtdt);
+    ref_to_abs = TransformLocalToParent(ref_to_com);
+}
+
+void ChBodyAuxRef::SetRotDt2(const ChQuaternion<>& q_dtdt) {
+    ChBody::SetRotDt2(q_dtdt);
+    ref_to_abs = TransformLocalToParent(ref_to_com);
+}
+
+void ChBodyAuxRef::SetAngAccLocal(const ChVector3<>& a) {
+    ChBody::SetAngAccLocal(a);
+    ref_to_abs = TransformLocalToParent(ref_to_com);
+}
+
+void ChBodyAuxRef::SetAngAccParent(const ChVector3<>& a) {
+    ChBody::SetAngAccParent(a);
+    ref_to_abs = TransformLocalToParent(ref_to_com);
+}
+
+void ChBodyAuxRef::SetCoordsysDt2(const ChCoordsysd& csys_dtdt) {
+    ChBody::SetCoordsysDt2(csys_dtdt);
+    ref_to_abs = TransformLocalToParent(ref_to_com);
+}
+
 // -----------------------------------------------------------------------------
 
 void ChBodyAuxRef::ArchiveOut(ChArchiveOut& archive_out) {
