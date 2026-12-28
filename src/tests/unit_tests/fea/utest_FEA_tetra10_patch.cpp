@@ -30,7 +30,10 @@
 #include "gtest/gtest.h"
 
 #include "chrono/fea/ChContinuumMaterial.h"
+#include "chrono/fea/ChElementHexaCorot_20.h"
+#include "chrono/fea/ChElementHexaCorot_8.h"
 #include "chrono/fea/ChElementTetraCorot_10.h"
+#include "chrono/fea/ChElementTetraCorot_4.h"
 #include "chrono/fea/ChMesh.h"
 #include "chrono/fea/ChNodeFEAxyz.h"
 #include "chrono/physics/ChSystemSMC.h"
@@ -132,23 +135,32 @@ TEST(ChElementTetraCorot_10, curved_patch_test) {
         EXPECT_NEAR(eps.XX(), G(0, 0), 1e-12);
         EXPECT_NEAR(eps.YY(), G(1, 1), 1e-12);
         EXPECT_NEAR(eps.ZZ(), G(2, 2), 1e-12);
-        EXPECT_NEAR(eps(3), 2.0 * G(0, 1), 1e-12);
-        EXPECT_NEAR(eps(4), 2.0 * G(1, 2), 1e-12);
-        EXPECT_NEAR(eps(5), 2.0 * G(0, 2), 1e-12);
+        EXPECT_NEAR(eps(3), 2.0 * G(1, 2), 1e-12);
+        EXPECT_NEAR(eps(4), 2.0 * G(0, 2), 1e-12);
+        EXPECT_NEAR(eps(5), 2.0 * G(0, 1), 1e-12);
 
         ChStressTensor<> sig = element->GetStress(pts[p][0], pts[p][1], pts[p][2], pts[p][3]);
         const double sig_xx_exact = lambda * tr + 2.0 * mu * G(0, 0);
         const double sig_yy_exact = lambda * tr + 2.0 * mu * G(1, 1);
         const double sig_zz_exact = lambda * tr + 2.0 * mu * G(2, 2);
-        const double sig_xy_exact = 2.0 * mu * G(0, 1);
         const double sig_yz_exact = 2.0 * mu * G(1, 2);
         const double sig_xz_exact = 2.0 * mu * G(0, 2);
-        EXPECT_NEAR(sig.XX(), sig_xx_exact, 1e-10 * E * 1e-4);
-        EXPECT_NEAR(sig.YY(), sig_yy_exact, 1e-10 * E * 1e-4);
-        EXPECT_NEAR(sig.ZZ(), sig_zz_exact, 1e-10 * E * 1e-4);
-        EXPECT_NEAR(sig(3), sig_xy_exact, 1e-10 * E * 1e-4);
-        EXPECT_NEAR(sig(4), sig_yz_exact, 1e-10 * E * 1e-4);
-        EXPECT_NEAR(sig(5), sig_xz_exact, 1e-10 * E * 1e-4);
+        const double sig_xy_exact = 2.0 * mu * G(0, 1);
+        const double tol = 1e-10 * E * 1e-4;
+        EXPECT_NEAR(sig.XX(), sig_xx_exact, tol);
+        EXPECT_NEAR(sig.YY(), sig_yy_exact, tol);
+        EXPECT_NEAR(sig.ZZ(), sig_zz_exact, tol);
+        EXPECT_NEAR(sig(3), sig_yz_exact, tol);
+        EXPECT_NEAR(sig(4), sig_xz_exact, tol);
+        EXPECT_NEAR(sig(5), sig_xy_exact, tol);
+        EXPECT_NEAR(sig.GetYZ(), sig_yz_exact, tol);
+        EXPECT_NEAR(sig.GetXZ(), sig_xz_exact, tol);
+        EXPECT_NEAR(sig.GetXY(), sig_xy_exact, tol);
+        ChMatrix33<> sig_mat;
+        sig.ConvertToMatrix(sig_mat);
+        EXPECT_NEAR(sig_mat(1, 2), sig_yz_exact, tol);
+        EXPECT_NEAR(sig_mat(0, 2), sig_xz_exact, tol);
+        EXPECT_NEAR(sig_mat(0, 1), sig_xy_exact, tol);
     }
 }
 
@@ -241,5 +253,116 @@ TEST(ChElementTetraCorot_10, curved_mesh_static_patch_test) {
         EXPECT_NEAR(eps(3), 0.0, 1e-11) << "element " << e;
         EXPECT_NEAR(eps(4), 0.0, 1e-11) << "element " << e;
         EXPECT_NEAR(eps(5), 0.0, 1e-11) << "element " << e;
+    }
+}
+
+namespace {
+
+void CheckVoigtShearComponents(const ChStrainTensor<>& eps, const ChStressTensor<>& sig, const ChMatrix33<>& G, double E, double nu) {
+    const double lambda = E * nu / ((1.0 + nu) * (1.0 - 2.0 * nu));
+    const double mu = E / (2.0 * (1.0 + nu));
+    const double tr = G.trace();
+    // HexaCorot_8/20 approximate the corotational frame from face-centroid chords, introducing
+    // O(|G|^2) ~ 1e-8 strain error (~1e-4 relative stress error) under combined shear, orders of
+    // magnitude below any shear-component permutation (~5 MPa).
+    const double eps_tol = 1e-8;
+    const double tol = 2e-4 * E * 1e-4;
+
+    EXPECT_NEAR(eps.XX(), G(0, 0), eps_tol);
+    EXPECT_NEAR(eps.YY(), G(1, 1), eps_tol);
+    EXPECT_NEAR(eps.ZZ(), G(2, 2), eps_tol);
+    EXPECT_NEAR(eps(3), 2.0 * G(1, 2), eps_tol);
+    EXPECT_NEAR(eps(4), 2.0 * G(0, 2), eps_tol);
+    EXPECT_NEAR(eps(5), 2.0 * G(0, 1), eps_tol);
+
+    const double sig_yz = 2.0 * mu * G(1, 2);
+    const double sig_xz = 2.0 * mu * G(0, 2);
+    const double sig_xy = 2.0 * mu * G(0, 1);
+    EXPECT_NEAR(sig.XX(), lambda * tr + 2.0 * mu * G(0, 0), tol);
+    EXPECT_NEAR(sig.YY(), lambda * tr + 2.0 * mu * G(1, 1), tol);
+    EXPECT_NEAR(sig.ZZ(), lambda * tr + 2.0 * mu * G(2, 2), tol);
+    EXPECT_NEAR(sig(3), sig_yz, tol);
+    EXPECT_NEAR(sig(4), sig_xz, tol);
+    EXPECT_NEAR(sig(5), sig_xy, tol);
+    EXPECT_NEAR(sig.GetYZ(), sig_yz, tol);
+    EXPECT_NEAR(sig.GetXZ(), sig_xz, tol);
+    EXPECT_NEAR(sig.GetXY(), sig_xy, tol);
+
+    ChMatrix33<> sig_mat;
+    sig.ConvertToMatrix(sig_mat);
+    EXPECT_NEAR(sig_mat(1, 2), sig_yz, tol);
+    EXPECT_NEAR(sig_mat(0, 2), sig_xz, tol);
+    EXPECT_NEAR(sig_mat(0, 1), sig_xy, tol);
+}
+
+}  // namespace
+
+TEST(ChElementCorotVoigt, shear_component_order_all_solid_elements) {
+    const double E = 2e11;
+    const double nu = 0.3;
+    auto material = chrono_types::make_shared<ChContinuumElastic>();
+    material->SetYoungModulus(E);
+    material->SetPoissonRatio(nu);
+
+    // Three distinct shear strains so any permutation of [YZ, XZ, XY] fails immediately.
+    ChMatrix33<> G;
+    G << 1.0e-4, 5.0e-5, -3.0e-5,  //
+        5.0e-5, -4.0e-5, 2.0e-5,   //
+        -3.0e-5, 2.0e-5, 6.0e-5;
+    const ChQuaternion<> Q = QuatFromAngleAxis(0.75, ChVector3d(-0.4, 0.8, 0.45).GetNormalized());
+
+    // ChElementTetraCorot_4
+    {
+        const ChVector3d X[4] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        std::shared_ptr<ChNodeFEAxyz> n[4];
+        for (int i = 0; i < 4; ++i)
+            n[i] = chrono_types::make_shared<ChNodeFEAxyz>(X[i]);
+        auto el = chrono_types::make_shared<ChElementTetraCorot_4>();
+        el->SetNodes(n[0], n[1], n[2], n[3]);
+        el->SetMaterial(material);
+        el->ComputeVolume();
+        el->ComputeStiffnessMatrix();
+        for (int i = 0; i < 4; ++i)
+            n[i]->SetPos(Q.Rotate(n[i]->GetX0() + G * n[i]->GetX0()));
+        el->Update();
+        CheckVoigtShearComponents(el->GetStrain(), el->GetStress(), G, E, nu);
+    }
+
+    // ChElementHexaCorot_8
+    {
+        const double corners[8][3] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}};
+        std::shared_ptr<ChNodeFEAxyz> n[8];
+        for (int i = 0; i < 8; ++i)
+            n[i] = chrono_types::make_shared<ChNodeFEAxyz>(ChVector3d(corners[i][0], corners[i][1], corners[i][2]));
+        auto el = chrono_types::make_shared<ChElementHexaCorot_8>();
+        el->SetNodes(n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7]);
+        el->SetMaterial(material);
+        el->ComputeStiffnessMatrix();
+        for (int i = 0; i < 8; ++i)
+            n[i]->SetPos(Q.Rotate(n[i]->GetX0() + G * n[i]->GetX0()));
+        el->Update();
+        CheckVoigtShearComponents(el->GetStrain(0.2, -0.3, 0.4), el->GetStress(0.2, -0.3, 0.4), G, E, nu);
+    }
+
+    // ChElementHexaCorot_20
+    {
+        const double corners[8][3] = {{-1, -1, -1}, {1, -1, -1}, {1, 1, -1}, {-1, 1, -1}, {-1, -1, 1}, {1, -1, 1}, {1, 1, 1}, {-1, 1, 1}};
+        const int edges[12][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6}, {6, 7}, {7, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+        ChVector3d X[20];
+        for (int i = 0; i < 8; ++i)
+            X[i] = ChVector3d(corners[i][0], corners[i][1], corners[i][2]);
+        for (int i = 0; i < 12; ++i)
+            X[8 + i] = 0.5 * (X[edges[i][0]] + X[edges[i][1]]);
+        std::shared_ptr<ChNodeFEAxyz> n[20];
+        for (int i = 0; i < 20; ++i)
+            n[i] = chrono_types::make_shared<ChNodeFEAxyz>(X[i]);
+        auto el = chrono_types::make_shared<ChElementHexaCorot_20>();
+        el->SetNodes(n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[8], n[9], n[10], n[11], n[12], n[13], n[14], n[15], n[16], n[17], n[18], n[19]);
+        el->SetMaterial(material);
+        el->ComputeStiffnessMatrix();
+        for (int i = 0; i < 20; ++i)
+            n[i]->SetPos(Q.Rotate(n[i]->GetX0() + G * n[i]->GetX0()));
+        el->Update();
+        CheckVoigtShearComponents(el->GetStrain(0.2, -0.3, 0.4), el->GetStress(0.2, -0.3, 0.4), G, E, nu);
     }
 }
